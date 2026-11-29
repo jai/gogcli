@@ -246,8 +246,15 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 			drainAndClose(resp.Body)
 
-			if err := t.sleep(req.Context(), ServerErrorRetryDelay); err != nil {
-				return nil, err
+			exhausted, waitErr := t.waitForServerRetry(req.Context(), rateLimitDeadline)
+			if waitErr != nil {
+				return nil, waitErr
+			}
+
+			if exhausted {
+				resp, lastRateLimit = lastRateLimit, nil
+
+				return resp, nil
 			}
 
 			retries5xx++
@@ -282,6 +289,17 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// Other errors (4xx except 429): don't retry
 		return resp, nil
 	}
+}
+
+func (t *RetryTransport) waitForServerRetry(ctx context.Context, deadline time.Time) (bool, error) {
+	delay := ServerErrorRetryDelay
+	if !deadline.IsZero() {
+		delay = min(delay, max(0, deadline.Sub(t.now())))
+	}
+
+	err := t.sleep(ctx, delay)
+
+	return !deadline.IsZero() && !t.now().Before(deadline), err
 }
 
 func (t *RetryTransport) now() time.Time {
@@ -338,7 +356,7 @@ func (t *RetryTransport) waitForRateLimit(ctx context.Context, deadline time.Tim
 		delay := t.pauseUntil.Sub(now)
 		t.rateLimitMu.Unlock()
 
-		if !deadline.IsZero() && now.After(deadline) {
+		if !deadline.IsZero() && !now.Before(deadline) {
 			return false, nil
 		}
 

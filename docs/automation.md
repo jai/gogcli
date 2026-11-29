@@ -180,7 +180,7 @@ attempts and retries, then spreads their release over as much as 250
 milliseconds. gog honors `Retry-After` in seconds or as an HTTP date, up to 60
 seconds per wait. A request returns the rate-limit error
 if it reaches 12 rate-limit responses or runs out of its 120-second retry
-budget, measured from its first rate-limit response. Cancelling the command
+budget, measured from its first rate-limit response. This budget caps retry waits; it does not impose a new deadline on in-flight API calls or authorization flows. Cancelling the command
 cancels a pending wait. Upload bodies are closed even when a request is
 rejected by the circuit breaker or cannot be buffered for retry, so those
 failures release the associated file or stream resources.

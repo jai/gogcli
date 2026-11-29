@@ -1023,3 +1023,37 @@ func TestRetryTransport_RateLimit_InFlightWaveEscalatesOnce(t *testing.T) {
 		t.Fatalf("streak = %d after a fresh rejection, want 2", rt.rateLimitStreak)
 	}
 }
+
+func TestRetryTransport_RateLimitBudgetCapsServerRetryWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		rt := NewRetryTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"0"}}, Body: io.NopCloser(strings.NewReader("quota fixture"))}, nil
+			}
+
+			if calls > 2 {
+				t.Fatal("request retried after budget expired")
+			}
+
+			time.Sleep(MaxRateLimitWait - 500*time.Millisecond)
+
+			return newTestResponse(http.StatusServiceUnavailable, "server fixture"), nil
+		}))
+		start := time.Now()
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.com", nil)
+
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("round trip: %v", err)
+		}
+		defer resp.Body.Close()
+
+		body, err := io.ReadAll(resp.Body)
+
+		if time.Since(start) != MaxRateLimitWait || calls != 2 || resp.StatusCode != http.StatusTooManyRequests || string(body) != "quota fixture" || err != nil {
+			t.Fatalf("elapsed=%v calls=%d status=%d body=%q err=%v", time.Since(start), calls, resp.StatusCode, body, err)
+		}
+	})
+}
