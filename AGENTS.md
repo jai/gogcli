@@ -32,7 +32,7 @@
 
 ## Commit & Pull Request Guidelines
 
-- Create commits with `committer "<msg>" <file...>`; avoid manual staging.
+- Stage only the files you changed (`git add <file...>`, never `git add -A`) and commit with `git commit`.
 - Follow Conventional Commits + action-oriented subjects (e.g. `feat(cli): add --verbose to send`).
 - Group related changes; avoid bundling unrelated refactors.
 - PRs should summarize scope, note testing performed, and mention any user-facing changes or new flags.
@@ -50,3 +50,7 @@
 
 - Never commit OAuth client credential JSON files or tokens.
 - Prefer OS keychain backends; use `GOG_KEYRING_BACKEND=file` + `GOG_KEYRING_PASSWORD` only for headless environments.
+
+## Shared Maintainer Skills
+
+Before Crabbox work, read [shared skill installation](.agents/skills/AGENTS.md).
