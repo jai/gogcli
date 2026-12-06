@@ -232,10 +232,7 @@ func (c *DocsFormatCmd) targetRanges(ctx context.Context, svc *docs.Service, doc
 			start = 0
 		}
 		end := docsDocumentEndIndex(targetDoc) - 1
-		if c.Format.NoBullets {
-			end++ // The final empty paragraph can still belong to a list.
-		}
-		if end > start {
+		if end > start || (c.Format.NoBullets && end == start) {
 			ranges = []docsedit.TextRange{{StartIndex: start, EndIndex: end}}
 		}
 	} else {
@@ -256,6 +253,9 @@ func (c *DocsFormatCmd) targetRanges(ctx context.Context, svc *docs.Service, doc
 	targets := make([]docsFormatTargetRange, 0, len(ranges))
 	for _, r := range ranges {
 		target := docsFormatTargetRange{TextRange: r}
+		if c.Format.NoBullets && strings.TrimSpace(c.Match) == "" {
+			target.ClearBulletsEnd = r.EndIndex + 1
+		}
 		if c.Format.createsBullets() {
 			target.BulletParagraphs = docsFormatBulletParagraphs(paragraphs, r.StartIndex, r.EndIndex)
 		}
@@ -265,6 +265,7 @@ func (c *DocsFormatCmd) targetRanges(ctx context.Context, svc *docs.Service, doc
 }
 
 type docsFormatTargetRange struct {
+	ClearBulletsEnd int64
 	docsedit.TextRange
 	PostBulletStart  int64
 	PostBulletEnd    int64
@@ -459,6 +460,23 @@ func (f DocsFormatFlags) buildRequests(start, end int64, tabID string) ([]*docs.
 }
 
 func (f DocsFormatFlags) buildTargetRequests(target docsFormatTargetRange, tabID string) ([]*docs.Request, error) {
+	if f.NoBullets && target.ClearBulletsEnd > target.EndIndex {
+		// The terminal newline may retain list membership, but must not expand
+		// accompanying text or paragraph formatting (including a final blank).
+		clearRequests, err := docsformat.BuildRequests(docsformat.Options{ClearBullets: true}, target.StartIndex, target.ClearBulletsEnd, tabID)
+		if err != nil {
+			return nil, usage(err.Error())
+		}
+		f.NoBullets = false
+		if target.EndIndex > target.StartIndex && f.any() {
+			styles, styleErr := f.buildRequests(target.StartIndex, target.EndIndex, tabID)
+			if styleErr != nil {
+				return nil, styleErr
+			}
+			clearRequests = append(clearRequests, styles...)
+		}
+		return clearRequests, nil
+	}
 	options := f.options()
 	options.PostBulletParagraphStart = target.PostBulletStart
 	options.PostBulletParagraphEnd = target.PostBulletEnd

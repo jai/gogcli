@@ -31,13 +31,14 @@ var (
 const manualStateTTL = 10 * time.Minute
 
 type manualState struct {
-	State        string    `json:"state"`
-	Client       string    `json:"client"`
-	Scopes       []string  `json:"scopes"`
-	ForceConsent bool      `json:"force_consent,omitempty"`
-	RedirectURI  string    `json:"redirect_uri,omitempty"`
-	CodeVerifier string    `json:"code_verifier,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	State                       string    `json:"state"`
+	Client                      string    `json:"client"`
+	Scopes                      []string  `json:"scopes"`
+	ForceConsent                bool      `json:"force_consent,omitempty"`
+	DisableIncludeGrantedScopes bool      `json:"disable_include_granted_scopes,omitempty"`
+	RedirectURI                 string    `json:"redirect_uri,omitempty"`
+	CodeVerifier                string    `json:"code_verifier,omitempty"`
+	CreatedAt                   time.Time `json:"created_at"`
 }
 
 type ManualStateStore struct {
@@ -115,7 +116,7 @@ func isManualStateFilename(name string) (state string, ok bool) {
 	return state, true
 }
 
-func (s *ManualStateStore) load(client string, scopes []string, forceConsent bool) (manualState, bool, error) {
+func (s *ManualStateStore) load(client string, scopes []string, forceConsent, disableIncludeGrantedScopes bool) (manualState, bool, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -151,7 +152,7 @@ func (s *ManualStateStore) load(client string, scopes []string, forceConsent boo
 			continue
 		}
 
-		if st.Client != client || st.ForceConsent != forceConsent || !scopesEqual(st.Scopes, scopes) {
+		if st.Client != client || st.ForceConsent != forceConsent || st.DisableIncludeGrantedScopes != disableIncludeGrantedScopes || !scopesEqual(st.Scopes, scopes) {
 			continue
 		}
 
@@ -222,6 +223,7 @@ func (s *ManualStateStore) save(
 	client string,
 	scopes []string,
 	forceConsent bool,
+	disableIncludeGrantedScopes bool,
 	state string,
 	redirectURI string,
 	codeVerifier string,
@@ -236,13 +238,14 @@ func (s *ManualStateStore) save(
 	}
 
 	st := manualState{
-		State:        state,
-		Client:       client,
-		Scopes:       normalizeScopes(scopes),
-		ForceConsent: forceConsent,
-		RedirectURI:  strings.TrimSpace(redirectURI),
-		CodeVerifier: strings.TrimSpace(codeVerifier),
-		CreatedAt:    s.now().UTC(),
+		State:                       state,
+		Client:                      client,
+		Scopes:                      normalizeScopes(scopes),
+		ForceConsent:                forceConsent,
+		DisableIncludeGrantedScopes: disableIncludeGrantedScopes,
+		RedirectURI:                 strings.TrimSpace(redirectURI),
+		CodeVerifier:                strings.TrimSpace(codeVerifier),
+		CreatedAt:                   s.now().UTC(),
 	}
 
 	data, err := json.MarshalIndent(st, "", "  ")

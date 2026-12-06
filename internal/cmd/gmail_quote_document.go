@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	xhtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // A nested body tag modifies the outer document in HTML parsers. Keep the
@@ -15,13 +16,18 @@ func quoteHTMLContent(source string) string {
 	if !quoteHasDocumentMarkup(source) {
 		return source
 	}
-	doc, err := xhtml.Parse(strings.NewReader(source))
+	doc, err := xhtml.ParseWithOptions(strings.NewReader(source), xhtml.ParseOptionEnableScripting(false))
 	if err != nil {
 		return html.EscapeString(source)
 	}
 	var body *xhtml.Node
 	var clean func(*xhtml.Node)
 	clean = func(node *xhtml.Node) {
+		// Email fallback content is visible. A normal container also ensures
+		// escaped text stays escaped when rendered and parsed again.
+		if node.Type == xhtml.ElementNode && node.Data == "noscript" {
+			node.Data, node.DataAtom = "div", atom.Div
+		}
 		if node.Type == xhtml.ElementNode && node.Data == "body" {
 			body = node
 		}
@@ -91,7 +97,7 @@ func quoteHasDocumentMarkup(source string) bool {
 		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
 			name, _ := z.TagName()
 			switch string(name) {
-			case "html", "head", "body", "style", "link":
+			case "html", "head", "body", "style", "link", "noscript":
 				return true
 			}
 		}

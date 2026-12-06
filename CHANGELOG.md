@@ -2,6 +2,8 @@
 
 ## 0.48.4 - Unreleased
 
+- Integration: bind remote OAuth state to incremental-consent mode, remove fallback global styles and unused quoted inline resources, and keep Docs bullet clears from widening other formatting. (jai/gogcli#1)
+
 - Reliability: cap server-error retry waits by the remaining rate-limit budget, preserving the last quota response at expiry. (jai/gogcli#1)
 
 - Auth: block Ads grant replay for legacy service-only metadata and imported scope lists during automatic reauthorization, while preserving explicit Ads requests. (jai/gogcli#1)

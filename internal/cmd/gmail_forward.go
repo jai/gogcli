@@ -235,7 +235,7 @@ func (c *GmailForwardOptions) buildForwardComposeMessage(ctx context.Context, sv
 
 	// Preserve CID-backed inline resources required by the forwarded HTML and,
 	// unless disabled, ordinary attachments.
-	attachments, err := preserveForwardMessageParts(ctx, svc, inputs.messageID, origMsg.Payload, origHTML, !c.SkipAttachments)
+	attachments, err := preserveForwardMessageParts(ctx, svc, inputs.messageID, origMsg.Payload, quoteHTMLContent(origHTML), !c.SkipAttachments)
 	if err != nil {
 		return forwardComposeMessage{}, fmt.Errorf("preserve forwarded message parts: %w", err)
 	}

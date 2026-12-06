@@ -40,6 +40,9 @@ func validateMissingInlineImagesPolicy(policy string, noQuote bool) (string, err
 }
 
 func prepareReplyInlineResources(ctx context.Context, svc *gmail.Service, msg *gmail.Message, info *replyInfo, policy string) error {
+	// Collect only resources that survive quote cleanup. Removed stylesheets
+	// must not fetch or require their now-unused inline images.
+	info.BodyHTML = quoteHTMLContent(info.BodyHTML)
 	if policy != missingInlineImagesPlaceholder {
 		resources, err := preserveReferencedInlineResources(ctx, svc, msg.Id, msg.Payload, info.BodyHTML)
 		info.InlineResources = resources

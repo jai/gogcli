@@ -248,6 +248,12 @@ func isOrdinaryAttachmentPart(part *gmail.MessagePart) bool {
 	if part == nil || part.Body == nil {
 		return false
 	}
+	// Referenced inline parts are collected separately. Do not turn unused
+	// presentation resources into detached files just because they have names.
+	disposition, _, err := mime.ParseMediaType(headerValue(part, "Content-Disposition"))
+	if err == nil && strings.EqualFold(disposition, "inline") {
+		return false
+	}
 	if strings.TrimSpace(part.Body.AttachmentId) != "" {
 		return true
 	}
@@ -257,7 +263,6 @@ func isOrdinaryAttachmentPart(part *gmail.MessagePart) bool {
 	if strings.TrimSpace(part.Filename) != "" {
 		return true
 	}
-	disposition, _, err := mime.ParseMediaType(headerValue(part, "Content-Disposition"))
 	return err == nil && strings.EqualFold(disposition, "attachment")
 }
 
