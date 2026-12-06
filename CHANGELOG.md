@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.48.3 - Unreleased
+## 0.48.4 - Unreleased
 
 - Reliability: cap server-error retry waits by the remaining rate-limit budget, preserving the last quota response at expiry. (jai/gogcli#1)
 
@@ -14,8 +14,19 @@
 
 - Chat: add full SDK message output for list/search, get with markup selection, text-only update/edit, and confirmed delete with explicit reply deletion; preserve compact defaults and wrap nested rich content for agents. (jai/gogcli#1) — thanks @jai.
 
-- Dependencies: update the Go encryption, JOSE, MCP, and Google clients while preserving the Go 1.26 source minimum and existing X25519 backup key format.
+- Gmail: preserve byte offsets when parsing malformed Content-Type headers, preventing incorrect charset decoding and panics. (#1356) Thanks @aminbaa.
+- Auth: add `auth add --no-include-granted-scopes` to recover consent flows that hang when Google merges prior grants; remote exchange guidance preserves the option. (#1334) Thanks @ericlu-sys.
+- Contacts: accept repeated `--phone` and `--email` values on create/update; updates replace the full list and a single empty value clears it. (#1291) Thanks @dericknwq.
+- Docs: clear inherited terminal-paragraph lists before Markdown replacement, and include the last paragraph in whole-segment `format --no-bullets`. (#1333) Thanks @alexnayko.
+- Gmail: isolate quoted HTML document bodies in replies and forwards; preserve body-level inline presentation while omitting global stylesheets that could restyle the new message. (#1350) Thanks @KLIEBHAN.
+- Calendar: list event labels and assign or clear them on events with `--label`, preserving other event fields. (#1363) Thanks @victorcheeney.
+
+## 0.48.3 - 2026-12-05
+
+**Highlights:** Recover missing service-account keys with clearer instructions, with updated encryption and Google API clients.
+
 - When a service-account key is missing from the keyring, `gog auth service-account status` now shows how to restore it with `gog auth service-account set <email> --key <service-account.json> --keyring`. (#1352) Thanks @mvanhorn.
+- Dependencies: update the Go encryption, JOSE, MCP, and Google clients while preserving the Go 1.26 source minimum and existing X25519 backup key format.
 - Use the shared Crabbox skill for maintainer proof instead of a vendored workflow copy; document installation and preserve repository approval rules. (#1362)
 
 ## 0.48.2 - 2026-11-28
