@@ -9,10 +9,13 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/alecthomas/kong"
+
 	"github.com/openclaw/gogcli/internal/authclient"
 	"github.com/openclaw/gogcli/internal/config"
 	"github.com/openclaw/gogcli/internal/googleapi"
 	"github.com/openclaw/gogcli/internal/googleauth"
+	"github.com/openclaw/gogcli/internal/oauthclient"
 	"github.com/openclaw/gogcli/internal/outfmt"
 	"github.com/openclaw/gogcli/internal/ui"
 )
@@ -50,7 +53,7 @@ type authSetupResult struct {
 	NextSteps        []string `json:"next_steps"`
 }
 
-func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
+func (c *AuthSetupCmd) Run(ctx context.Context, kctx *kong.Context, flags *RootFlags) error {
 	readonly := readOnlyEnabled(flags)
 	services, err := parseAuthServices(c.ServicesCSV)
 	if err != nil {
@@ -135,8 +138,15 @@ func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
 		result.APIsEnabled = true
 	}
 
+	clientOverride := authclient.ClientOverrideFromContext(ctx)
+	if c.Personal && !flagOnCommandLine(kctx, "client") {
+		clientOverride = ""
+	}
 	if credentials := strings.TrimSpace(c.Credentials); credentials != "" {
-		if err := runAuthSetupCredentials(ctx, flags, credentials, strings.TrimSpace(c.Email)); err != nil {
+		if c.Personal && clientOverride == "" {
+			return usage("--personal --credentials requires an explicit --client with an unused label dedicated to this Personal setup")
+		}
+		if err := runAuthSetupCredentials(ctx, flags, credentials, strings.TrimSpace(c.Email), c.Personal); err != nil {
 			return err
 		}
 		result.CredentialsSaved = true
@@ -152,7 +162,7 @@ func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
 		}
 	}
 
-	result.NextSteps = authSetupNextSteps(c, result, gcloudAvailable, authclient.ClientOverrideFromContext(ctx), readonly)
+	result.NextSteps = authSetupNextSteps(c, result, gcloudAvailable, clientOverride, readonly)
 	if c.Login {
 		return (&AuthAddCmd{
 			Email:        strings.TrimSpace(c.Email),
@@ -197,7 +207,7 @@ func (c *AuthSetupCmd) validate(flags *RootFlags, readonly bool, project string,
 	return nil
 }
 
-func runAuthSetupCredentials(ctx context.Context, flags *RootFlags, path string, email string) error {
+func runAuthSetupCredentials(ctx context.Context, flags *RootFlags, path string, email string, personal bool) error {
 	client, err := authSetupClient(ctx, email)
 	if err != nil {
 		return err
@@ -217,10 +227,17 @@ func runAuthSetupCredentials(ctx context.Context, flags *RootFlags, path string,
 	if flags != nil && flags.DryRun {
 		return nil
 	}
+	if personal {
+		return createPersonalAuthSetupCredentials(ctx, client, credentials)
+	}
 	store, err := commandOAuthCredentialsStore(ctx)
 	if err != nil {
 		return err
 	}
+	return writeAuthSetupCredentials(store, client, credentials)
+}
+
+func writeAuthSetupCredentials(store *oauthclient.CredentialsStore, client string, credentials config.ClientCredentials) error {
 	if err := store.Write(client, credentials, false); err != nil {
 		return fmt.Errorf("store OAuth client credentials: %w", err)
 	}
@@ -238,8 +255,13 @@ func authSetupClient(ctx context.Context, email string) (string, error) {
 
 func authSetupNextSteps(c *AuthSetupCmd, result authSetupResult, gcloudAvailable bool, clientOverride string, readonly bool) []string {
 	steps := make([]string, 0, 6)
+	client := strings.TrimSpace(clientOverride)
+	if c.Personal && client == "" {
+		client = "personal"
+		steps = append(steps, "Choose an unused client label for this Personal setup. Use `--client personal` if that label is available, or replace `personal` with a unique label")
+	}
 	gogCommand := "gog"
-	if client := strings.TrimSpace(clientOverride); client != "" {
+	if client != "" {
 		gogCommand += " --client " + client
 	}
 	authCommand := gogCommand
@@ -255,7 +277,7 @@ func authSetupNextSteps(c *AuthSetupCmd, result authSetupResult, gcloudAvailable
 			"Check that your browser is signed in as "+email+" only, or use a private window; Personal mode uses whichever Google Account is active",
 			"Open Google's Personal mode page, choose or create a project, keep \"Desktop app\" and \"Use this client for an AI-powered agent\", and click Continue: "+googleCloudPersonalModeURL,
 			"In the \"OAuth client created\" dialog, click \"Download JSON\" before closing it; the secret can't be shown again",
-			fmt.Sprintf("Store and authorize in one step, passing the download as it is: `%s auth setup %s --personal --services %s --credentials ~/Downloads/client_secret_<id>.json --login`", authCommand, email, strings.Join(result.Services, ",")),
+			fmt.Sprintf("Store and authorize in one step. Replace the entire example path argument with the exact downloaded path using shell completion, or shell-escape the full path. `%s auth setup %s --personal --services %s --credentials '/path/to/Downloads/client_secret_example.json' --login`", authCommand, email, strings.Join(result.Services, ",")),
 			"Only "+email+" can authorize this client (client_user_mismatch otherwise); APIs Google's page didn't enable must be enabled in the same project",
 			"Verify with `gog auth doctor --check`",
 		)

@@ -34,14 +34,20 @@ Google Cloud's [Personal mode](https://support.google.com/cloud/answer/15544987#
 
 3. Choose or create a project, keep "Desktop app" and "Use this client for an AI-powered agent", accept the terms and click **Continue**.
 4. In the "OAuth client created" dialog, click **Download JSON** before closing it. The secret can't be shown again.
-5. Store and authorize in one step. Pass the downloaded file as it is; gog keeps its own copy, so there's no need to move or rename it:
+5. Choose an unused `--client` label dedicated to this Personal setup. Use
+   `personal` if it is available, or replace it with a unique label. Personal
+   imports require a new named slot. To store and authorize in one step, replace
+   the entire example path argument with your exact downloaded path using shell
+   completion, or shell-escape the full path.
 
    ```bash
-   gog auth setup you@gmail.com --personal --credentials ~/Downloads/client_secret_*.json --login
+   gog --client personal auth setup you@gmail.com --personal \
+     --credentials '/path/to/Downloads/client_secret_example.json' --login
    ```
 
 Things to know:
 
+- **Create-only imports.** Personal setup refuses occupied client labels and secret-store access errors. The macOS Keychain and encrypted-file backends support safe creation; other backends refuse Personal imports instead of overwriting credentials. A failed metadata write can leave an occupied secret slot; choose a new label rather than retrying an overwrite.
 - **One account per client.** Only the Google Account that created the client can authorize it; any other account fails with `client_user_mismatch`. For several accounts, set up each one separately under its own `--client <name>` (see [Auth Clients](auth-clients.md)), or use Option B.
 - **One-time project choice.** A Personal mode project can't later become `External` or `Internal`, and an existing project can't become Personal mode.
 - **One client per machine.** A Personal mode project can hold several clients. Give each machine or agent its own, named for where it runs, by running the page again and choosing the same project. To cut off one machine, run `gog auth remove <email>` there (it deletes the local token only) and delete that machine's client in the Console.

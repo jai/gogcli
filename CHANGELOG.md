@@ -2,6 +2,8 @@
 
 ## 0.48.4 - Unreleased
 
+- Integration: bind dropdown selection and placement to one revision, reject ambiguous tabs and ID-shaped label guesses, keep anchored batches first and atomic, and make Personal OAuth imports create-only with safe exact-path guidance. (jai/gogcli#1)
+
 - Integration: bind remote OAuth state to incremental-consent mode, remove fallback global styles and unused quoted inline resources, and keep Docs bullet clears from widening other formatting. (jai/gogcli#1)
 
 - Reliability: cap server-error retry waits by the remaining rate-limit budget, preserving the last quota response at expiry. (jai/gogcli#1)

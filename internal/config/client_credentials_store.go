@@ -21,6 +21,25 @@ func (s *ClientCredentialsStore) PathFor(client string) (string, error) {
 	return s.layout.ClientCredentialsPathFor(client)
 }
 
+// MetadataPathsFor returns the current path followed by any legacy fallback.
+func (s *ClientCredentialsStore) MetadataPathsFor(client string) ([]string, error) {
+	path, err := s.PathFor(client)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.layout.ExplicitData {
+		return []string{path}, nil
+	}
+
+	legacyPath, err := s.legacyPathFor(client)
+	if err != nil {
+		return nil, err
+	}
+
+	return uniquePaths(path, legacyPath), nil
+}
+
 func (s *ClientCredentialsStore) legacyPathFor(client string) (string, error) {
 	return s.layout.LegacyClientCredentialsPathFor(client)
 }

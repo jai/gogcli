@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/99designs/keyring"
+	"github.com/mtibben/percent"
 )
 
 const (
@@ -125,6 +126,33 @@ func (k *fileSafeKeyring) Set(item keyring.Item) error {
 	}
 
 	return nil
+}
+
+// createSecretLocked requires the shared write lock for the actual backend
+// directory. The pinned file backend uses percent encoding for its filenames.
+func (k *fileSafeKeyring) createSecretLocked(key string, value []byte) error {
+	for _, backendKey := range []string{fileSafeKey(key), key} {
+		entry := filepath.Join(k.dir, percent.Encode(backendKey, "/"))
+
+		info, err := os.Lstat(entry)
+		if errors.Is(err, fs.ErrNotExist) || (backendKey == key && isInvalidFileKeyError(err)) {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("inspect file keyring item: %w", err)
+		}
+
+		if info.Mode().IsRegular() {
+			if _, readErr := k.inner.Get(backendKey); readErr != nil {
+				return fmt.Errorf("read existing file keyring item: %w", readErr)
+			}
+		}
+		// Symlinks and other nonregular entries also occupy the filename.
+		return ErrSecretAlreadyExists
+	}
+
+	return verifiedSet(k, key, value, "secret")
 }
 
 func (k *fileSafeKeyring) Remove(key string) error {

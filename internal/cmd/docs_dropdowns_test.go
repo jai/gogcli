@@ -36,7 +36,7 @@ func docsDropdownTestDoc() *docs.Document {
 	return doc
 }
 
-func TestDocsInsertDropdownByIDSkipsLookup(t *testing.T) {
+func TestDocsInsertDropdownByIDUsesSnapshot(t *testing.T) {
 	t.Parallel()
 
 	rec := &docsAtAnchorRecorder{}
@@ -47,8 +47,8 @@ func TestDocsInsertDropdownByIDSkipsLookup(t *testing.T) {
 	if err := runKong(t, &DocsInsertDropdownCmd{}, args, ctx, &RootFlags{Account: "a@b.com"}); err != nil {
 		t.Fatalf("insert-dropdown: %v", err)
 	}
-	if rec.getCalls != 0 {
-		t.Fatalf("get calls = %d, want 0 when both IDs are given", rec.getCalls)
+	if rec.getCalls != 1 {
+		t.Fatalf("get calls = %d, want 1 snapshot even when both IDs are given", rec.getCalls)
 	}
 	if len(rec.batchRequests) != 1 || len(rec.batchRequests[0]) != 1 {
 		t.Fatalf("requests = %#v, want one insert-dropdown", rec.batchRequests)
@@ -176,6 +176,7 @@ func docsDropdownTwoTabDoc() *docs.Document {
 		}
 	}
 	doc := docsFindRangeDoc(docsFindRangeParagraph(1, "Status here\n"))
+	doc.RevisionId = "rev-tabs"
 	doc.Tabs = []*docs.Tab{
 		statusTab("t.plan", "Planning", "kix.status", "dropdownItem.plan", "Active"),
 		statusTab("t.arch", "Archive", "kix.status", "dropdownItem.arch", "Archived"),
@@ -194,7 +195,7 @@ func TestDocsInsertDropdownResolvesWithinTargetTab(t *testing.T) {
 		wantFail string
 	}{
 		{name: "explicit tab", args: []string{"--tab", "Archive", "--option", "archived"}, wantOpt: "dropdownItem.arch", wantTab: "t.arch"},
-		{name: "default first tab", args: []string{"--option", "active"}, wantOpt: "dropdownItem.plan"},
+		{name: "default first tab", args: []string{"--option", "active"}, wantOpt: "dropdownItem.plan", wantTab: "t.plan"},
 		{name: "value from another tab", args: []string{"--tab", "Planning", "--option", "archived"}, wantFail: `option "archived" not in dropdown`},
 	}
 	for _, tc := range cases {

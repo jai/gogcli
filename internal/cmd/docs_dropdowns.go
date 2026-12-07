@@ -10,15 +10,9 @@ import (
 	"github.com/alecthomas/kong"
 	"google.golang.org/api/docs/v1"
 
+	"github.com/openclaw/gogcli/internal/docsedit"
 	"github.com/openclaw/gogcli/internal/outfmt"
 	"github.com/openclaw/gogcli/internal/ui"
-)
-
-// Dropdown definition and option IDs are opaque; these prefixes are what the
-// Docs API returns today and only decide whether a lookup by title is needed.
-const (
-	docsDropdownDefinitionIDPrefix = "kix."
-	docsDropdownOptionIDPrefix     = "dropdownItem."
 )
 
 type DocsInsertDropdownCmd struct {
@@ -31,7 +25,7 @@ type DocsInsertDropdownCmd struct {
 	MatchCase  bool   `name:"match-case" help:"Use case-sensitive --at matching"`
 	AtEnd      bool   `name:"at-end" help:"Insert at end-of-doc/tab (mutually exclusive with --index)"`
 	Tab        string `name:"tab" help:"Target a specific tab by title or ID (see docs list-tabs)"`
-	Batch      string `name:"batch" help:"Append requests to a persisted Docs batch instead of submitting"`
+	Batch      string `name:"batch" help:"Append requests to a persisted Docs batch (anchored replacements require an empty batch; dropdown batches require atomic submission)"`
 }
 
 type DocsListDropdownsCmd struct {
@@ -74,35 +68,44 @@ func (c *DocsInsertDropdownCmd) Run(ctx context.Context, kctx *kong.Context, fla
 		payload["option"] = option
 	}
 
-	if docsDropdownNeedsLookup(definition, option) {
-		if dryRunErr := dryRunDocsSingleInsert(ctx, flags, "docs.insert-dropdown", loc, payload); dryRunErr != nil {
-			return dryRunErr
-		}
-		svc, err := requireDocsService(ctx, flags)
-		if err != nil {
-			return err
-		}
-		defs, err := fetchDocsDropdownDefinitions(ctx, svc, strings.TrimSpace(c.DocID), c.Tab, true)
-		if err != nil {
-			return err
-		}
-		def, err := resolveDocsDropdownDefinition(defs, definition)
-		if err != nil {
-			return err
-		}
-		definition = def.ID
-		if option != "" {
-			opt, optErr := resolveDocsDropdownOption(def, option)
-			if optErr != nil {
-				return optErr
-			}
-			option = opt.ID
-		}
-		payload["definitionId"] = definition
-		if option != "" {
-			payload["optionId"] = option
-		}
+	if err := dryRunDocsSingleInsert(ctx, flags, "docs.insert-dropdown", loc, payload); err != nil {
+		return err
 	}
+	if err := validateDocsBatchTarget(ctx, flags, loc.batch, strings.TrimSpace(c.DocID)); err != nil {
+		return err
+	}
+	svc, err := requireDocsService(ctx, flags)
+	if err != nil {
+		return err
+	}
+	document, err := fetchDocsDropdownDocument(ctx, svc, strings.TrimSpace(c.DocID))
+	if err != nil {
+		return err
+	}
+	tab, err := findDocsDropdownTab(flattenTabs(document.Tabs), c.Tab)
+	if err != nil {
+		return err
+	}
+	def, err := resolveDocsDropdownDefinition(docsDropdownDefinitionsFromTabs([]*docs.Tab{tab}), definition)
+	if err != nil {
+		return err
+	}
+	if len(def.Options) == 0 {
+		return usage("dropdown definition has no options")
+	}
+	definition = def.ID
+	if option != "" {
+		selected, err := resolveDocsDropdownOption(def, option)
+		if err != nil {
+			return err
+		}
+		option = selected.ID
+	}
+	payload["definitionId"] = definition
+	if option != "" {
+		payload["optionId"] = option
+	}
+	loc.dropdownSnapshot = document
 
 	req := &docs.Request{InsertDropdown: &docs.InsertDropdownRequest{
 		DropdownDefinitionId: definition,
@@ -121,7 +124,7 @@ func (c *DocsListDropdownsCmd) Run(ctx context.Context, flags *RootFlags) error 
 	if err != nil {
 		return err
 	}
-	defs, err := fetchDocsDropdownDefinitions(ctx, svc, docID, c.Tab, false)
+	defs, err := fetchDocsDropdownDefinitions(ctx, svc, docID, c.Tab)
 	if err != nil {
 		return err
 	}
@@ -141,17 +144,9 @@ func (c *DocsListDropdownsCmd) Run(ctx context.Context, flags *RootFlags) error 
 	return nil
 }
 
-func docsDropdownNeedsLookup(definition, option string) bool {
-	if !strings.HasPrefix(definition, docsDropdownDefinitionIDPrefix) {
-		return true
-	}
-	return option != "" && !strings.HasPrefix(option, docsDropdownOptionIDPrefix)
-}
-
-// Definition IDs are only unique within a tab, so an insert resolves names in
-// the tab it writes to: --tab, or the first tab, which is where the API writes
-// when no tab is given.
-func fetchDocsDropdownDefinitions(ctx context.Context, svc *docs.Service, docID, tabQuery string, insertTarget bool) ([]docsDropdownDefinitionInfo, error) {
+// All dropdown metadata and placement come from one revision. Prefixes never
+// distinguish an opaque ID from a user-visible title or option value.
+func fetchDocsDropdownDocument(ctx context.Context, svc *docs.Service, docID string) (*docs.Document, error) {
 	doc, err := svc.Documents.Get(docID).IncludeTabsContent(true).Context(ctx).Do()
 	if err != nil {
 		if isDocsNotFound(err) {
@@ -162,17 +157,87 @@ func fetchDocsDropdownDefinitions(ctx context.Context, svc *docs.Service, docID,
 	if doc == nil {
 		return nil, errors.New("doc not found")
 	}
+	return doc, nil
+}
+
+func fetchDocsDropdownDefinitions(ctx context.Context, svc *docs.Service, docID, tabQuery string) ([]docsDropdownDefinitionInfo, error) {
+	doc, err := fetchDocsDropdownDocument(ctx, svc, docID)
+	if err != nil {
+		return nil, err
+	}
 	tabs := flattenTabs(doc.Tabs)
 	if strings.TrimSpace(tabQuery) != "" {
-		tab, tabErr := findTab(tabs, tabQuery)
-		if tabErr != nil {
-			return nil, tabErr
+		tab, err := findDocsDropdownTab(tabs, tabQuery)
+		if err != nil {
+			return nil, err
 		}
 		tabs = []*docs.Tab{tab}
-	} else if insertTarget && len(tabs) > 0 {
-		tabs = tabs[:1]
 	}
 	return docsDropdownDefinitionsFromTabs(tabs), nil
+}
+
+func findDocsDropdownTab(tabs []*docs.Tab, query string) (*docs.Tab, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		if len(tabs) == 0 {
+			return nil, usage("document has no dropdown tabs")
+		}
+		return tabs[0], nil
+	}
+	for _, tab := range tabs {
+		if tab.TabProperties != nil && tab.TabProperties.TabId == query {
+			return tab, nil
+		}
+	}
+	var matches []*docs.Tab
+	for _, tab := range tabs {
+		if tab.TabProperties != nil && strings.EqualFold(tab.TabProperties.Title, query) {
+			matches = append(matches, tab)
+		}
+	}
+	if len(matches) > 1 {
+		return nil, usage("ambiguous tab title; pass the tab ID")
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	return nil, usagef("tab not found: %q", query)
+}
+
+func resolveDocsDropdownPlacement(doc *docs.Document, query string, placement docsedit.Placement) (docsResolvedPlacement, error) {
+	if strings.TrimSpace(doc.RevisionId) == "" {
+		return docsResolvedPlacement{}, errors.New("docs response omitted document revision")
+	}
+	tab, err := findDocsDropdownTab(flattenTabs(doc.Tabs), query)
+	if err != nil {
+		return docsResolvedPlacement{}, err
+	}
+	if tab.TabProperties == nil || strings.TrimSpace(tab.TabProperties.TabId) == "" || tab.DocumentTab == nil || tab.DocumentTab.Body == nil {
+		return docsResolvedPlacement{}, usage("dropdown tab has no ID or body")
+	}
+	id := tab.TabProperties.TabId
+	target := &docs.Document{DocumentId: doc.DocumentId, RevisionId: doc.RevisionId, Body: tab.DocumentTab.Body}
+	facts := docsedit.PlacementFacts{TabID: id, RequiredRevisionID: doc.RevisionId}
+	switch placement.Kind {
+	case docsedit.PlacementEnd:
+		facts.EndIndex = docsDocumentEndIndex(target)
+	case docsedit.PlacementAnchor:
+		matches := docsedit.FindTextRanges(target, placement.Anchor.Text, docsedit.SearchOptions{MatchCase: placement.Anchor.MatchCase, PreserveHTMLEntities: true, RequireTextSegment: true, TabID: id})
+		match, matchErr := selectDocsAtAnchorMatch(placement.Anchor.Text, matches, placement.Anchor.Occurrence)
+		if matchErr != nil {
+			return docsResolvedPlacement{}, matchErr
+		}
+		facts.Anchor = &match
+	case docsedit.PlacementIndex:
+	default:
+		return docsResolvedPlacement{}, usage("unsupported dropdown placement")
+	}
+	resolved, err := docsedit.ResolvePlacement(placement, facts)
+	if err != nil {
+		return docsResolvedPlacement{}, err
+	}
+	resolved.RequiredRevisionID = doc.RevisionId
+	return docsResolvedPlacement{ResolvedPlacement: resolved, Document: doc}, nil
 }
 
 func docsDropdownDefinitionsFromTabs(tabs []*docs.Tab) []docsDropdownDefinitionInfo {

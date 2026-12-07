@@ -22,7 +22,7 @@ gog docs (doc) insert-dropdown --definition=STRING <docId> [flags]
 | `-a`<br>`--account`<br>`--acct` | `string` |  | Account email, alias, or auto for authenticated Google API commands |
 | `--at` | `string` |  | Anchor by literal text, delete the match, and insert the dropdown there |
 | `--at-end` | `bool` |  | Insert at end-of-doc/tab (mutually exclusive with --index) |
-| `--batch` | `string` |  | Append requests to a persisted Docs batch instead of submitting |
+| `--batch` | `string` |  | Append requests to a persisted Docs batch (anchored replacements require an empty batch; dropdown batches require atomic submission) |
 | `--client` | `string` |  | OAuth client name (selects stored credentials + token bucket) |
 | `--color` | `string` | auto | Color output: auto\|always\|never |
 | `--definition` | `string` |  | Dropdown definition ID or title (see docs list-dropdowns) |

@@ -278,6 +278,9 @@ func (c *BatchEndCmd) Run(ctx context.Context, flags *RootFlags) error {
 		if len(state.Requests) == 0 {
 			return errors.New("batch has no requests")
 		}
+		if err := c.validateDropdownMode(state); err != nil {
+			return err
+		}
 		if err := c.validateFormsMode(state); err != nil {
 			return err
 		}
@@ -301,6 +304,9 @@ func (c *BatchEndCmd) Run(ctx context.Context, flags *RootFlags) error {
 	var result docsBatchEndResult
 	err = store.WithState(batchID, func(transaction *docsbatch.Transaction) error {
 		state := transaction.State()
+		if modeErr := c.validateDropdownMode(state); modeErr != nil {
+			return modeErr
+		}
 		if modeErr := c.validateFormsMode(state); modeErr != nil {
 			return modeErr
 		}
@@ -543,9 +549,15 @@ func queueDocsBatchRequests(ctx context.Context, flags *RootFlags, batchID, docu
 	if err != nil {
 		return true, err
 	}
+	var dropdownSnapshotRevisionID string
+	if command == "docs.insert-dropdown" {
+		dropdownSnapshotRevisionID = revisionID
+	}
+
 	total, err := store.Append(docsbatch.AppendOptions{
-		BatchID: batchID,
-		Command: command,
+		BatchID:                    batchID,
+		DropdownSnapshotRevisionID: dropdownSnapshotRevisionID,
+		Command:                    command,
 		Identity: docsbatch.Identity{
 			Service:    docsbatch.ServiceDocs,
 			DocumentID: documentID,
@@ -577,4 +589,42 @@ func queueDocsBatchRequests(ctx context.Context, flags *RootFlags, batchID, docu
 
 func validateDocsBatchIDArg(batchID string) error {
 	return newUsageError(docsbatch.ValidateID(batchID))
+}
+
+// Dropdown selections are bound to one document snapshot. Recovery/chunking
+// must not advance its revision or separate an anchor deletion and insertion.
+func (c *BatchEndCmd) validateDropdownMode(state *docsbatch.State) error {
+	if state.Service != docsbatch.ServiceDocs {
+		return nil
+	}
+	for index, entry := range state.Requests {
+		if entry.Command != "docs.insert-dropdown" {
+			continue
+		}
+		if state.RequiredRevisionID == "" || entry.DropdownSnapshotRevisionID != state.RequiredRevisionID {
+			return usage("saved dropdown batch lacks matching snapshot evidence; keep this batch and recreate the dropdown selection with the current CLI")
+		}
+		if c.AutoSplit || c.ContinueOnError || len(state.Requests) > persistedBatchRequestCap {
+			return usage("dropdown batches require atomic batch submission with at most 500 requests; omit --auto-split and --continue-on-error")
+		}
+		var request docs.Request
+		if err := json.Unmarshal(entry.Request, &request); err != nil {
+			return err
+		}
+		if request.DeleteContentRange == nil {
+			continue
+		}
+		if index != 0 || len(state.Requests) < 2 || state.Requests[1].Command != entry.Command {
+			return usage("anchored dropdown replacement must be the first pair in an empty batch; keep this batch and recreate the replacement")
+		}
+		var insertion docs.Request
+		if err := json.Unmarshal(state.Requests[1].Request, &insertion); err != nil {
+			return err
+		}
+		rangeToReplace := request.DeleteContentRange.Range
+		if rangeToReplace == nil || rangeToReplace.EndIndex <= rangeToReplace.StartIndex || insertion.InsertDropdown == nil || insertion.InsertDropdown.Location == nil || insertion.InsertDropdown.Location.Index != rangeToReplace.StartIndex || insertion.InsertDropdown.Location.TabId != rangeToReplace.TabId {
+			return usage("anchored dropdown replacement requires an adjacent matching insertion; keep this batch and recreate the replacement")
+		}
+	}
+	return nil
 }

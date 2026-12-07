@@ -4,36 +4,50 @@ package oauthclient
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/99designs/keyring"
 
 	"github.com/openclaw/gogcli/internal/config"
+	"github.com/openclaw/gogcli/internal/filelock"
 	"github.com/openclaw/gogcli/internal/secrets"
 )
 
 const clientSecretKeyFmt = "client/%s/client-secret"
 
 var (
-	errEmptyClientSecret  = errors.New("OAuth client secret in keyring is empty")
-	errNilCredentialFiles = errors.New("credential file store is nil")
-	errNilSecretStore     = errors.New("secret store is nil")
+	errEmptyClientSecret       = errors.New("OAuth client secret in keyring is empty")
+	errNilCredentialFiles      = errors.New("credential file store is nil")
+	errNilSecretStore          = errors.New("secret store is nil")
+	ErrCredentialsAlreadyExist = errors.New("OAuth client credentials already exist")
 )
 
 type CredentialsStore struct {
-	files   *config.ClientCredentialsStore
-	secrets secrets.SecretStore
+	files       *config.ClientCredentialsStore
+	openSecrets func() (secrets.SecretStore, error)
 }
 
 func NewCredentialsStore(files *config.ClientCredentialsStore, secretStore secrets.SecretStore) (*CredentialsStore, error) {
+	if secretStore == nil {
+		return NewCredentialsStoreWithSecretStoreOpener(files, nil)
+	}
+	return NewCredentialsStoreWithSecretStoreOpener(files, func() (secrets.SecretStore, error) {
+		return secretStore, nil
+	})
+}
+
+// NewCredentialsStoreWithSecretStoreOpener defers keyring access until an operation needs it.
+func NewCredentialsStoreWithSecretStoreOpener(files *config.ClientCredentialsStore, openSecrets func() (secrets.SecretStore, error)) (*CredentialsStore, error) {
 	if files == nil {
 		return nil, errNilCredentialFiles
 	}
-	if secretStore == nil {
+	if openSecrets == nil {
 		return nil, errNilSecretStore
 	}
 
-	return &CredentialsStore{files: files, secrets: secretStore}, nil
+	return &CredentialsStore{files: files, openSecrets: openSecrets}, nil
 }
 
 func ClientSecretKey(client string) (string, error) {
@@ -52,54 +66,129 @@ func (s *CredentialsStore) PathFor(client string) (string, error) {
 	return path, nil
 }
 
-func (s *CredentialsStore) Write(client string, creds config.ClientCredentials, insecure bool) error {
+// withSlotLock creates the persistent sibling lock before changing either half
+// of the credential pair. Keep the lock file even after deleting the pair.
+func (s *CredentialsStore) withSlotLock(client string, use func(string) error) error {
 	normalized, err := config.NormalizeClientNameOrDefault(client)
 	if err != nil {
 		return fmt.Errorf("normalize client: %w", err)
 	}
+	path, err := s.PathFor(normalized)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("prepare OAuth client metadata directory: %w", err)
+	}
+	if err := filelock.Shared(path+".lock", 0).WithExclusive(func() error {
+		return use(normalized)
+	}); err != nil {
+		return fmt.Errorf("lock OAuth client credentials: %w", err)
+	}
+	return nil
+}
+
+func (s *CredentialsStore) withSlotRead(client string, read func(string) error) error {
+	normalized, err := config.NormalizeClientNameOrDefault(client)
+	if err != nil {
+		return fmt.Errorf("normalize client: %w", err)
+	}
+	path, err := s.PathFor(normalized)
+	if err != nil {
+		return err
+	}
+	lock := filelock.Shared(path+".lock", 0)
+	readSlot := func() error { return read(normalized) }
+	if ran, lockErr := lock.WithExistingShared(readSlot); ran || lockErr != nil {
+		if lockErr != nil {
+			return fmt.Errorf("read OAuth client credential slot: %w", lockErr)
+		}
+		return nil
+	}
+
+	// A legacy slot may have no lock, and its directory may be read-only.
+	// If a writer appeared during the unlocked read, repeat it under the lock.
+	readErr := readSlot()
+	if ran, lockErr := lock.WithExistingShared(readSlot); ran || lockErr != nil {
+		if lockErr != nil {
+			return fmt.Errorf("read OAuth client credential slot: %w", lockErr)
+		}
+		return nil
+	}
+	return readErr
+}
+
+func (s *CredentialsStore) secretStore() (secrets.SecretStore, error) {
+	store, err := s.openSecrets()
+	if err != nil {
+		return nil, fmt.Errorf("open OAuth credential secret store: %w", err)
+	}
+	if store == nil {
+		return nil, errNilSecretStore
+	}
+	return store, nil
+}
+
+func (s *CredentialsStore) Write(client string, creds config.ClientCredentials, insecure bool) error {
+	return s.withSlotLock(client, func(normalized string) error {
+		return s.writeLocked(normalized, creds, insecure)
+	})
+}
+
+func (s *CredentialsStore) writeLocked(client string, creds config.ClientCredentials, insecure bool) error {
+	store, err := s.secretStore()
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf(clientSecretKeyFmt, client)
 	if insecure {
-		if writeErr := s.files.Write(normalized, creds); writeErr != nil {
+		if writeErr := s.files.Write(client, creds); writeErr != nil {
 			return fmt.Errorf("write legacy credentials: %w", writeErr)
 		}
-		key, keyErr := ClientSecretKey(normalized)
-		if keyErr != nil {
-			return keyErr
-		}
-		if deleteErr := s.secrets.DeleteSecret(key); deleteErr != nil && !errors.Is(deleteErr, keyring.ErrKeyNotFound) {
+		if deleteErr := store.DeleteSecret(key); deleteErr != nil && !errors.Is(deleteErr, keyring.ErrKeyNotFound) {
 			return fmt.Errorf("delete OAuth client secret from keyring: %w", deleteErr)
 		}
 		return nil
 	}
-	key, err := ClientSecretKey(normalized)
-	if err != nil {
-		return err
-	}
-	if err := s.secrets.SetSecret(key, []byte(strings.TrimSpace(creds.ClientSecret))); err != nil {
+	if err := store.SetSecret(key, []byte(strings.TrimSpace(creds.ClientSecret))); err != nil {
 		return fmt.Errorf("store OAuth client secret: %w", err)
 	}
-	if writeErr := s.files.WriteMetadata(normalized, creds); writeErr != nil {
+	return s.writeMetadata(client, creds)
+}
+
+func (s *CredentialsStore) writeMetadata(client string, creds config.ClientCredentials) error {
+	if writeErr := s.files.WriteMetadata(client, creds); writeErr != nil {
 		return fmt.Errorf("write credentials metadata: %w", writeErr)
 	}
 	return nil
 }
 
 func (s *CredentialsStore) Read(client string) (config.ClientCredentials, error) {
-	normalized, err := config.NormalizeClientNameOrDefault(client)
+	var creds config.ClientCredentials
+	err := s.withSlotRead(client, func(normalized string) error {
+		var readErr error
+		creds, readErr = s.readLocked(normalized)
+		return readErr
+	})
 	if err != nil {
-		return config.ClientCredentials{}, fmt.Errorf("normalize client: %w", err)
+		return config.ClientCredentials{}, err
 	}
-	creds, err := s.files.ReadMetadata(normalized)
+	return creds, nil
+}
+
+func (s *CredentialsStore) readLocked(client string) (config.ClientCredentials, error) {
+	creds, err := s.files.ReadMetadata(client)
 	if err != nil {
 		return config.ClientCredentials{}, fmt.Errorf("read credentials metadata: %w", err)
 	}
 	if strings.TrimSpace(creds.ClientSecret) != "" {
 		return creds, nil
 	}
-	key, err := ClientSecretKey(normalized)
+	store, err := s.secretStore()
 	if err != nil {
 		return config.ClientCredentials{}, err
 	}
-	secret, err := s.secrets.GetSecret(key)
+	secret, err := store.GetSecret(fmt.Sprintf(clientSecretKeyFmt, client))
 	if err != nil {
 		return config.ClientCredentials{}, fmt.Errorf("read OAuth client secret from keyring: %w", err)
 	}
@@ -111,25 +200,25 @@ func (s *CredentialsStore) Read(client string) (config.ClientCredentials, error)
 }
 
 func (s *CredentialsStore) Delete(client string) error {
-	normalized, err := config.NormalizeClientNameOrDefault(client)
+	return s.withSlotLock(client, s.deleteLocked)
+}
+
+func (s *CredentialsStore) deleteLocked(client string) error {
+	store, err := s.secretStore()
 	if err != nil {
-		return fmt.Errorf("normalize client: %w", err)
-	}
-	key, keyErr := ClientSecretKey(normalized)
-	if keyErr != nil {
-		return keyErr
+		return err
 	}
 
-	creds, readErr := s.files.ReadMetadata(normalized)
+	creds, readErr := s.files.ReadMetadata(client)
 	hasPlaintextSecret := readErr == nil && strings.TrimSpace(creds.ClientSecret) != ""
-	secretErr := s.secrets.DeleteSecret(key)
+	secretErr := store.DeleteSecret(fmt.Sprintf(clientSecretKeyFmt, client))
 	if secretErr != nil {
 		if !errors.Is(secretErr, keyring.ErrKeyNotFound) && !hasPlaintextSecret {
 			return fmt.Errorf("delete OAuth client secret: %w", secretErr)
 		}
 	}
 
-	fileErr := s.files.Delete(normalized)
+	fileErr := s.files.Delete(client)
 	if fileErr != nil {
 		return fmt.Errorf("delete credentials metadata: %w", fileErr)
 	}
@@ -137,10 +226,18 @@ func (s *CredentialsStore) Delete(client string) error {
 }
 
 func (s *CredentialsStore) ClientSecretInKeyring(client string) bool {
-	key, err := ClientSecretKey(client)
-	if err != nil {
-		return false
-	}
-	secret, err := s.secrets.GetSecret(key)
-	return err == nil && strings.TrimSpace(string(secret)) != ""
+	var exists bool
+	err := s.withSlotRead(client, func(normalized string) error {
+		store, err := s.secretStore()
+		if err != nil {
+			return err
+		}
+		secret, err := store.GetSecret(fmt.Sprintf(clientSecretKeyFmt, normalized))
+		exists = err == nil && strings.TrimSpace(string(secret)) != ""
+		if err != nil {
+			return fmt.Errorf("inspect OAuth client secret: %w", err)
+		}
+		return nil
+	})
+	return err == nil && exists
 }

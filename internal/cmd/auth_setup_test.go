@@ -5,12 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/openclaw/gogcli/internal/app"
 	"github.com/openclaw/gogcli/internal/authclient"
+	"github.com/openclaw/gogcli/internal/config"
 	"github.com/openclaw/gogcli/internal/googleapi"
 	"github.com/openclaw/gogcli/internal/googleauth"
+	"github.com/openclaw/gogcli/internal/secrets"
 )
 
 func TestAuthSetupDryRun(t *testing.T) {
@@ -24,7 +29,7 @@ func TestAuthSetupDryRun(t *testing.T) {
 		EnableAPIs:    true,
 		Credentials:   "/tmp/client.json",
 		Login:         true,
-	}).Run(ctx, &RootFlags{DryRun: true, NoInput: true, ReadOnly: true})
+	}).Run(ctx, nil, &RootFlags{DryRun: true, NoInput: true, ReadOnly: true})
 	if ExitCode(err) != 0 {
 		t.Fatalf("exit code = %d, want 0: %v", ExitCode(err), err)
 	}
@@ -99,7 +104,7 @@ func TestAuthSetupValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
-			err := tt.cmd.Run(context.Background(), &RootFlags{})
+			err := tt.cmd.Run(context.Background(), nil, &RootFlags{})
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error = %v, want %q", err, tt.want)
 			}
@@ -109,48 +114,160 @@ func TestAuthSetupValidation(t *testing.T) {
 
 func TestAuthSetupReadOnlyBlocksGcloudMutations(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	err := (&AuthSetupCmd{Project: "valid-project", CreateProject: true}).Run(context.Background(), &RootFlags{ReadOnly: true})
+	err := (&AuthSetupCmd{Project: "valid-project", CreateProject: true}).Run(context.Background(), nil, &RootFlags{ReadOnly: true})
 	if !errors.Is(err, googleapi.ErrReadOnly) {
 		t.Fatalf("error = %v, want ErrReadOnly", err)
 	}
 }
 
 func TestAuthSetupPersonalGuidance(t *testing.T) {
-	result := authSetupResult{
-		Mode:     "personal",
-		Services: []string{"gmail", "calendar", "tasks"},
-		APIs:     []string{"calendar-json.googleapis.com", "gmail.googleapis.com", "tasks.googleapis.com"},
-	}
-	steps := authSetupNextSteps(&AuthSetupCmd{Email: "user@example.com", Personal: true}, result, false, "personal", true)
-	joined := strings.Join(steps, "\n")
-	for _, want := range []string{
-		"signed in as user@example.com",
-		"https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true",
-		`"OAuth client created"`,
-		`"Download JSON"`,
-		"gog --client personal --readonly auth setup user@example.com --personal --services gmail,calendar,tasks --credentials ~/Downloads/client_secret_<id>.json --login",
-		"client_user_mismatch",
+	for _, tt := range []struct {
+		name       string
+		clientEnv  string
+		flags      []string
+		wantPrefix string
+	}{
+		{name: "default suggestion", wantPrefix: "gog --client personal"},
+		{name: "ambient client", clientEnv: "shared", flags: []string{"--no-input"}, wantPrefix: "gog --client personal"},
+		{name: "explicit client with readonly", clientEnv: "shared", flags: []string{"--client", "my-personal", "--readonly"}, wantPrefix: "gog --client my-personal --readonly"},
 	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("personal guidance missing %q:\n%s", want, joined)
-		}
-	}
-	for _, unwanted := range []string{"auth credentials", "auth add", "gcloud"} {
-		if strings.Contains(joined, unwanted) {
-			t.Fatalf("personal guidance should not mention %q:\n%s", unwanted, joined)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GOG_CLIENT", tt.clientEnv)
+			t.Setenv("GOG_READONLY", "false")
+			args := append([]string{"--json"}, tt.flags...)
+			args = append(args, "auth", "setup", "user@example.com", "--personal", "--services", "gmail,calendar,tasks")
+			execution := executeWithTestRuntime(t, args, nil)
+			if execution.err != nil {
+				t.Fatal(execution.err)
+			}
+
+			var result authSetupResult
+			if err := json.Unmarshal([]byte(execution.stdout), &result); err != nil {
+				t.Fatalf("decode: %v\n%s", err, execution.stdout)
+			}
+			if result.Mode != "personal" || result.CredentialsSaved {
+				t.Fatalf("unexpected result: %#v", result)
+			}
+			joined := strings.Join(result.NextSteps, "\n")
+			for _, want := range []string{
+				"signed in as user@example.com",
+				googleCloudPersonalModeURL,
+				`"Download JSON"`,
+				"exact downloaded path using shell completion",
+				"shell-escape the full path",
+				"`" + tt.wantPrefix + ` auth setup user@example.com --personal --services gmail,calendar,tasks --credentials '/path/to/Downloads/client_secret_example.json' --login` + "`",
+				"client_user_mismatch",
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("personal guidance missing %q:\n%s", want, joined)
+				}
+			}
+			if tt.wantPrefix == "gog --client personal" && !strings.Contains(joined, "unused client label") {
+				t.Fatalf("personal guidance missing the unused label instruction:\n%s", joined)
+			}
+			for _, unwanted := range []string{"`gog auth setup", "`gog --readonly auth setup", "auth credentials", "auth add", "gcloud"} {
+				if strings.Contains(joined, unwanted) {
+					t.Fatalf("personal guidance should not mention %q:\n%s", unwanted, joined)
+				}
+			}
+			if tt.name == "default suggestion" {
+				t.Run("shell path", func(t *testing.T) { checkPersonalSetupShellPath(t, joined) })
+			}
+		})
 	}
 }
 
-func TestAuthSetupPersonalWithSavedCredentials(t *testing.T) {
-	result := authSetupResult{Mode: "personal", Services: []string{"gmail"}, CredentialsSaved: true}
-	steps := authSetupNextSteps(&AuthSetupCmd{Email: "user@example.com", Personal: true}, result, false, "", false)
-	joined := strings.Join(steps, "\n")
-	if !strings.Contains(joined, "gog auth add user@example.com --services gmail") {
-		t.Fatalf("saved personal credentials should point to auth add:\n%s", joined)
-	}
-	if strings.Contains(joined, "gcloud") || strings.Contains(joined, "auth credentials") {
-		t.Fatalf("saved personal credentials should skip project and store steps:\n%s", joined)
+func TestAuthSetupPersonalCredentials(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, tt := range []struct {
+		name       string
+		clientEnv  string
+		flags      []string
+		setupFlags []string
+		wantErr    string
+		wantClient string
+	}{
+		{name: "missing client", setupFlags: []string{"--personal"}, wantErr: "--client with an unused label"},
+		{name: "ambient client", clientEnv: "shared", setupFlags: []string{"--personal"}, wantErr: "--client with an unused label"},
+		{name: "blank client", flags: []string{"--client="}, setupFlags: []string{"--personal"}, wantErr: "--client with an unused label"},
+		{name: "occupied uppercase default client", flags: []string{"--client", "DEFAULT"}, setupFlags: []string{"--personal"}, wantErr: "default OAuth client is reserved"},
+		{name: "no-input login", flags: []string{"--no-input", "--client", "my-personal"}, setupFlags: []string{"--personal", "--login"}, wantErr: "--login requires interactive browser input"},
+		{name: "explicit client with readonly", clientEnv: "shared", flags: []string{"--client", "my-personal", "--readonly"}, setupFlags: []string{"--personal"}, wantClient: "my-personal"},
+		{name: "legacy default client", wantClient: config.DefaultClientName},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("GOG_CLIENT", tt.clientEnv)
+			root := t.TempDir()
+			layout := config.Layout{ConfigDir: filepath.Join(root, "config"), DataDir: filepath.Join(root, "data")}
+			files := config.NewClientCredentialsStore(layout)
+			if err := files.WriteMetadata(config.DefaultClientName, config.ClientCredentials{ClientID: "original-client"}); err != nil {
+				t.Fatal(err)
+			}
+			defaultPath, err := files.PathFor(config.DefaultClientName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original, err := os.ReadFile(defaultPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := filepath.Join(root, "client_secret_example (1).json")
+			if writeErr := os.WriteFile(input, []byte(`{"installed":{"client_id":"example-client","client_secret":"example-secret"}}`), 0o600); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+
+			store := newMemSecretsStore()
+			opened := false
+			runtime := &app.Runtime{
+				Layout: layout,
+				Auth: app.AuthOperations{OpenSecretStore: func() (secrets.SecretStore, error) {
+					opened = true
+					return store, nil
+				}},
+			}
+			args := append([]string{"--json"}, tt.flags...)
+			args = append(args, "auth", "setup", "user@example.com", "--services", "gmail", "--credentials", input)
+			args = append(args, tt.setupFlags...)
+			execution := executeWithTestRuntime(t, args, runtime)
+
+			if tt.wantClient != config.DefaultClientName {
+				current, readErr := os.ReadFile(defaultPath)
+				if readErr != nil || !bytes.Equal(current, original) {
+					t.Errorf("shared default credentials changed: %s, %v", current, readErr)
+				}
+			}
+			if tt.wantErr != "" {
+				if execution.err == nil || !strings.Contains(execution.err.Error(), tt.wantErr) {
+					t.Errorf("error = %v, want %q", execution.err, tt.wantErr)
+				}
+				if opened {
+					t.Error("rejected import opened the secret store")
+				}
+				entries, readErr := os.ReadDir(layout.DataDir)
+				if readErr != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(defaultPath) {
+					t.Errorf("unexpected files after rejected import: %v, %v", entries, readErr)
+				}
+				return
+			}
+
+			if execution.err != nil {
+				t.Fatal(execution.err)
+			}
+			metadata, err := files.ReadMetadata(tt.wantClient)
+			if err != nil || metadata.ClientID != "example-client" {
+				t.Fatalf("imported metadata = %#v, %v", metadata, err)
+			}
+			var result authSetupResult
+			if err := json.Unmarshal([]byte(execution.stdout), &result); err != nil {
+				t.Fatalf("decode: %v\n%s", err, execution.stdout)
+			}
+			if !result.CredentialsSaved {
+				t.Fatalf("credentials save missing from result: %#v", result)
+			}
+			if tt.wantClient == "my-personal" && !strings.Contains(strings.Join(result.NextSteps, "\n"), "gog --client my-personal --readonly auth add user@example.com --services gmail") {
+				t.Fatalf("expected read-only login guidance for the saved client: %v", result.NextSteps)
+			}
+		})
 	}
 }
 
