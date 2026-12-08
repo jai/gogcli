@@ -3,7 +3,7 @@ Optional linked context:
 Add a visible `Closes #<issue-number>` or `Related: #<issue-number>` line
 below this comment.
 
-Write for someone who uses OpenClaw but has not read the code. The title and
+Write for someone who uses gog but has not read the code. The title and
 opening problem statement should make sense without the diff or linked issue.
 
 Required PR title:
@@ -12,14 +12,15 @@ Types: feat, fix, improve, refactor, docs, chore.
 Use a parenthesized scope only when it helps that reader.
 
 Name the affected task and the symptom or outcome, not the implementation:
-Good: fix: keep automations running when you open another chat
-Bad: fix(cron): guard missing session IDs during authority restoration
-Good: fix: let users sign in again after their session expires
-Bad: fix(auth): add a null check to the token refresh handler
+Illustrative wording only; these examples are not claims of current bugs:
+Good: fix: keep JSON output readable by scripts when a warning occurs
+Bad: fix(output): move diagnostic writes to a different stream
+Good: docs: explain how to authorize Gmail for sending only
+Bad: docs(auth): document the gmail-scope enum
 
 For internal-only work, name the actual developer or operator workflow affected.
 
-For fork branch edits, follow CONTRIBUTING.md.
+For fork branch edits, follow docs/fork-maintenance.md.
 -->
 
 ## What Problem This Solves
@@ -60,6 +61,9 @@ refused the call? Mention an alternative only if it helps explain that choice.
 Say what you checked, what you observed, and what remains unknown. If you did
 not exercise the affected behavior, say so. Report inspection, focused tests,
 and CI only for what they showed; a planned check is not a result. Keep gaps
-visible and link long output. For visual changes, follow the PR visual-proof standard:
-https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
+visible and link long output. For CLI output changes, include representative,
+redacted before/after output. Distinguish local fixtures from checks against a
+real Google account; do not imply live verification from mocked responses.
+Keep credentials, tokens, and private mail, calendar, and document contents out
+of evidence.
 -->
