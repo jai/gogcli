@@ -17,6 +17,8 @@
 - Auth: serialize rekey output publication, recheck concurrent replacement permission and refuse staged permission loss. (jai/gogcli#1)
 
 - Chat: add full SDK message output for list/search, get with markup selection, text-only update/edit, and confirmed delete with explicit reply deletion; preserve compact defaults and wrap nested rich content for agents. (jai/gogcli#1) — thanks @jai.
+- Auth: persist explicit Gmail scope presets for service accounts and validate them against a supplied DWD scope list before saving. (#1204) Thanks @eduard-k.
+- Gmail: add opt-in `search --newest` ordering by matching messages, with cross-page thread deduplication and matching-message dates. (#1211) Thanks @Username2481632.
 
 - Gmail: preserve byte offsets when parsing malformed Content-Type headers, preventing incorrect charset decoding and panics. (#1356) Thanks @aminbaa.
 - Auth: add `auth add --no-include-granted-scopes` to recover consent flows that hang when Google merges prior grants; remote exchange guidance preserves the option. (#1334) Thanks @ericlu-sys.
@@ -28,6 +30,8 @@
 - Docs: list dropdown definitions and insert a selected option from an existing definition, with tab and batch support. (#1351) Thanks @lmjabreu.
 - Build: refresh the tracking worker security overrides, Node/pnpm pins, and Dockerfile frontend without changing the Go minimum. (#1344)
 
+- MCP: add explicitly selected Drive downloads and exports with server-owned paths, byte limits, expiry, and artifact receipts. (#1275) Thanks @pkyIntelligence.
+
 ## 0.48.3 - 2026-12-05
 
 **Highlights:** Recover missing service-account keys with clearer instructions, with updated encryption and Google API clients.
@@ -35,6 +39,7 @@
 - When a service-account key is missing from the keyring, `gog auth service-account status` now shows how to restore it with `gog auth service-account set <email> --key <service-account.json> --keyring`. (#1352) Thanks @mvanhorn.
 - Dependencies: update the Go encryption, JOSE, MCP, and Google clients while preserving the Go 1.26 source minimum and existing X25519 backup key format.
 - Use the shared Crabbox skill for maintainer proof instead of a vendored workflow copy; document installation and preserve repository approval rules. (#1362)
+- Docs: explain in the README that Google's Workspace AI Tools Addendum requires agent-driven tools to use Google's MCP servers instead of the REST APIs from February 1, 2027, why gog cannot be maintained under those rules, and what changes for people who drive gog from an agent. (#1361)
 
 ## 0.48.2 - 2026-11-28
 
