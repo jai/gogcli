@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -72,8 +73,19 @@ func (c *AuthServiceAccountSetCmd) Run(ctx context.Context, flags *RootFlags) er
 		return err
 	}
 
-	if c.GmailScope != "" {
-		data, err = googleauth.WithServiceAccountGmailScope(data, googleauth.GmailScopeMode(c.GmailScope))
+	store, err := commandServiceAccountStore(ctx)
+	if err != nil {
+		return err
+	}
+	preset := &c.GmailScope
+	if c.GmailScope == "" {
+		preset, err = recoverServiceAccountGmailScope(store, email)
+		if err != nil {
+			return err
+		}
+	}
+	if preset != nil {
+		data, err = googleauth.WithServiceAccountGmailScope(data, googleauth.GmailScopeMode(*preset))
 		if err != nil {
 			return usage(err.Error())
 		}
@@ -97,10 +109,6 @@ func (c *AuthServiceAccountSetCmd) Run(ctx context.Context, flags *RootFlags) er
 		}
 	}
 
-	store, err := commandServiceAccountStore(ctx)
-	if err != nil {
-		return err
-	}
 	destPath := store.Path(email)
 
 	if dryRunErr := dryRunExit(ctx, flags, "auth.service-account.set", map[string]any{
@@ -151,6 +159,17 @@ func (c *AuthServiceAccountSetCmd) Run(ctx context.Context, flags *RootFlags) er
 	}
 	u.Out().Println("Service account configured. Use: gog <cmd> --account " + email)
 	return nil
+}
+
+// The reference records the prior choice even if it differed from the source
+// JSON. Older references require an explicit choice when their key is missing.
+func recoverServiceAccountGmailScope(store *config.ServiceAccountStore, email string) (*string, error) {
+	_, _, err := store.Read(email, false)
+	var missing *config.ServiceAccountKeyMissingError
+	if errors.As(err, &missing) && missing.GmailScope != nil {
+		return missing.GmailScope, nil
+	}
+	return nil, err
 }
 
 func (c *AuthServiceAccountSetCmd) resolveServiceAccountKey(ctx context.Context) ([]byte, string, error) {

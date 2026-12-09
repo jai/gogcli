@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ import (
 func TestTokenSourceForServiceAccountScopesRequiresStore(t *testing.T) {
 	t.Parallel()
 
-	_, _, _, err := tokenSourceForServiceAccountScopes(context.Background(), AuthDependencies{}, "gmail", "a@b.com", []string{"scope"})
+	_, _, _, err := tokenSourceForServiceAccountScopes(context.Background(), AuthDependencies{}, "gmail", "a@b.com", []string{"scope"}, false)
 	if !errors.Is(err, errServiceAccountStoreRequired) {
 		t.Fatalf("error = %v, want %v", err, errServiceAccountStoreRequired)
 	}
@@ -32,7 +33,7 @@ func TestTokenSourceForServiceAccountScopesPropagatesResolverError(t *testing.T)
 		},
 	}
 
-	_, _, _, err := tokenSourceForServiceAccountScopes(context.Background(), dependencies, "gmail", "a@b.com", []string{"scope"})
+	_, _, _, err := tokenSourceForServiceAccountScopes(context.Background(), dependencies, "gmail", "a@b.com", []string{"scope"}, false)
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want wrapped %v", err, want)
 	}
@@ -79,7 +80,7 @@ func TestTokenSourceForServiceAccountScopesUsesInjectedStore(t *testing.T) {
 		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "token"}), nil
 	}
 
-	_, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "gmail", "a@b.com", []string{"scope"})
+	_, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "gmail", "a@b.com", []string{"scope"}, false)
 	if err != nil {
 		t.Fatalf("tokenSourceForServiceAccountScopes: %v", err)
 	}
@@ -109,7 +110,7 @@ func TestTokenSourceForServiceAccountScopesRequiresTokenSourceFactory(t *testing
 		},
 	}
 
-	_, _, _, err := tokenSourceForServiceAccountScopes(context.Background(), dependencies, "gmail", "a@b.com", []string{"scope"})
+	_, _, _, err := tokenSourceForServiceAccountScopes(context.Background(), dependencies, "gmail", "a@b.com", []string{"scope"}, false)
 	if !errors.Is(err, errServiceAccountTokenSourceRequired) {
 		t.Fatalf("error = %v, want %v", err, errServiceAccountTokenSourceRequired)
 	}
@@ -176,7 +177,7 @@ func TestTokenSourceForServiceAccountScopes_NonKeepIgnoresKeepFallback(t *testin
 		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}), nil
 	}
 
-	ts, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "gmail", "a@b.com", []string{"s1"})
+	ts, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "gmail", "a@b.com", []string{"s1"}, false)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -218,7 +219,7 @@ func TestTokenSourceForServiceAccountScopes_KeepUsesKeepFallback(t *testing.T) {
 		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}), nil
 	}
 
-	ts, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "keep", "a@b.com", []string{"s1"})
+	ts, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "keep", "a@b.com", []string{"s1"}, false)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -265,7 +266,7 @@ func TestTokenSourceForServiceAccountScopes_ExplicitDataSkipsRawKeepLegacyFallba
 		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "unexpected"}), nil
 	}
 
-	ts, path, ok, err := tokenSourceForServiceAccountScopes(context.Background(), dependencies, "keep", "a@b.com", []string{"s1"})
+	ts, path, ok, err := tokenSourceForServiceAccountScopes(context.Background(), dependencies, "keep", "a@b.com", []string{"s1"}, false)
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -293,7 +294,7 @@ func TestServiceAccountGmailPresetOverridesRuntimeScopes(t *testing.T) {
 			return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"}), nil
 		}
 
-		_, _, _, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "gmail", "user@example.com", []string{"https://www.googleapis.com/auth/gmail.modify"})
+		_, _, _, err := tokenSourceForServiceAccountScopes(ctx, dependencies, "gmail", "user@example.com", []string{"https://www.googleapis.com/auth/gmail.modify"}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,5 +307,47 @@ func TestServiceAccountGmailPresetOverridesRuntimeScopes(t *testing.T) {
 		if (mode == "read-send") != (len(got) == 2) {
 			t.Fatalf("preset %s requested %v", mode, got)
 		}
+	}
+}
+
+func TestServiceAccountGmailBatchDeleteRequiredScopes(t *testing.T) {
+	for _, mode := range []string{"", "full", "readonly", "send", "read-send"} {
+		name := mode
+		if name == "" {
+			name = "legacy"
+		}
+
+		t.Run(name, func(t *testing.T) {
+			const email = "user@example.com"
+			ctx, store := testServiceAccountContext(t, t.Context())
+
+			data := []byte(`{"type":"service_account","gog_gmail_scope":"` + mode + `"}`)
+			if _, err := store.Write(email, data); err != nil {
+				t.Fatal(err)
+			}
+			deps, _ := authDependenciesFromContext(ctx)
+			var requested []string
+			calls := 0
+			deps.ServiceAccountTokenSource = func(_ context.Context, _ []byte, _ string, scopes []string) (oauth2.TokenSource, error) {
+				requested = slices.Clone(scopes)
+				calls++
+
+				return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fixture-token"}), nil
+			}
+			ctx = WithAuthDependencies(ctx, deps)
+
+			_, err := NewGmailBatchDelete(ctx, email)
+			if mode != "" && mode != "full" {
+				if err == nil || !strings.Contains(err.Error(), mode) || !strings.Contains(err.Error(), scopeGmailFullAccess) || calls != 0 {
+					t.Fatalf("restricted preset requested scopes %v (%d calls), error: %v", requested, calls, err)
+				}
+
+				return
+			}
+
+			if err != nil || calls != 1 || !slices.Equal(requested, []string{scopeGmailFullAccess}) {
+				t.Fatalf("requested scopes %v (%d calls), error: %v", requested, calls, err)
+			}
+		})
 	}
 }

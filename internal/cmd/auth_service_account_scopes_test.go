@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/openclaw/gogcli/internal/config"
+	"github.com/openclaw/gogcli/internal/errfmt"
 	"github.com/openclaw/gogcli/internal/googleauth"
 )
 
@@ -56,6 +57,98 @@ func TestAuthServiceAccountGmailScopePersistence(t *testing.T) {
 			}
 			if err := executeWithRuntime(bad, runtime); err == nil {
 				t.Fatal("missing DWD grant accepted")
+			}
+		})
+	}
+}
+
+func TestAuthServiceAccountGmailScopeRecovery(t *testing.T) {
+	const email = "user@example.com"
+	for _, tc := range []struct {
+		name, preset, sourcePreset, hint string
+		legacy                           bool
+		malformed                        string
+	}{
+		{"known restricted preset", "send", "", "--gmail-scope send", false, ""},
+		{"source JSON had a broader preset", "send", "full", "--gmail-scope send", false, ""},
+		{"unscoped key", "", "", "--keyring", false, ""},
+		{"legacy reference without metadata", "", "", "choose the original Gmail preset", true, ""},
+		{"malformed boolean", "", "", "choose the original Gmail preset", true, "false"},
+		{"malformed number", "", "", "choose the original Gmail preset", true, "17"},
+		{"malformed object", "", "", "choose the original Gmail preset", true, "{}"},
+		{"malformed array", "", "", "choose the original Gmail preset", true, "[]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			secrets := newMemSecretsStore()
+			runtime := runtimeWithAuthStore(secrets)
+			store := config.NewServiceAccountStore(config.Layout{DataDir: root, ExplicitData: true})
+			runtime.ServiceAccounts = store.WithSecrets(func() (config.ServiceAccountSecrets, error) { return secrets, nil })
+			keyPath := filepath.Join(root, "input.json")
+			original := []byte(`{"type":"service_account","client_email":"fixture@example.com"}`)
+			if tc.sourcePreset != "" {
+				var err error
+				original, err = googleauth.WithServiceAccountGmailScope(original, googleauth.GmailScopeMode(tc.sourcePreset))
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(keyPath, original, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"auth", "service-account", "set", email, "--key", keyPath, "--keyring"}
+			runSet := func(args []string) error {
+				t.Helper()
+				var err error
+				captureStdout(t, func() { err = executeWithRuntime(args, runtime) })
+				return err
+			}
+			if tc.legacy {
+				reference := `{"gog_keyring_key":"service-account/user@example.com/legacy-fixture"`
+				if tc.malformed != "" {
+					reference += `,"gog_gmail_scope":` + tc.malformed
+				}
+				reference += "}"
+				if err := os.WriteFile(store.Path(email), []byte(reference), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				setup := append([]string{}, args...)
+				if tc.preset != "" {
+					setup = append(setup, "--gmail-scope", tc.preset)
+				}
+				if err := runSet(setup); err != nil {
+					t.Fatal(err)
+				}
+				clear(secrets.secrets)
+			}
+
+			statusErr := executeWithRuntime([]string{"auth", "service-account", "status", email}, runtime)
+			hint := errfmt.Format(statusErr)
+			if !strings.Contains(hint, "is missing from the keyring") || !strings.Contains(hint, tc.hint) || strings.Contains(hint, "gog auth add") {
+				t.Errorf("unexpected recovery hint: %s", hint)
+			}
+			want := tc.preset
+			if tc.legacy {
+				if err := runSet(args); err == nil || !strings.Contains(errfmt.Format(err), tc.hint) {
+					t.Fatalf("recovery without explicit choice: %v", err)
+				}
+				if len(secrets.secrets) != 0 {
+					t.Fatal("ambiguous recovery saved a key")
+				}
+				want = "readonly"
+				args = append(args, "--gmail-scope", want)
+			}
+			if err := runSet(args); err != nil {
+				t.Fatal(err)
+			}
+			file, exists, err := store.Read(email, false)
+			if err != nil || !exists {
+				t.Fatalf("read recovered key: exists=%t err=%v", exists, err)
+			}
+			got, _, err := googleauth.ServiceAccountGmailScopes(file.Data)
+			if err != nil || string(got) != want {
+				t.Fatalf("recovered preset=%q, want %q (err=%v)", got, want, err)
 			}
 		})
 	}

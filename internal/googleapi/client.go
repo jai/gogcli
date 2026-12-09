@@ -216,7 +216,7 @@ func optionsForServiceAccountScopes(ctx context.Context, serviceLabel string, em
 		return nil, err
 	}
 
-	ts, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, serviceLabel, email, scopes)
+	ts, path, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, serviceLabel, email, scopes, true)
 	if err != nil {
 		return nil, fmt.Errorf("service account token source: %w", err)
 	}

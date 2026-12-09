@@ -71,25 +71,29 @@ func (c *GmailSearchCmd) Run(ctx context.Context, flags *RootFlags) error {
 		return err
 	}
 
-	selectedMessages := make(map[string]string)
-	fetch := func(pageToken string) ([]*gmail.Thread, string, error) {
-		if c.Newest {
-			threads, selected, next, fetchErr := newestMatchingThreads(ctx, svc, account, query, pageToken, c.Max)
-			for threadID, messageID := range selected {
-				selectedMessages[threadID] = messageID
+	var threads []*gmail.Thread
+	var selectedMessages map[string]string
+	var nextPageToken string
+	if c.Newest {
+		cursorAccount := account
+		if !c.All || page != "" {
+			cursorAccount, err = newestCursorAccount(ctx, svc, flags, account)
+			if err != nil {
+				return err
 			}
-			return threads, next, fetchErr
 		}
-		opts := newGmailSearchRequestOptions(query, c.Max, pageToken)
-		call := applyGmailThreadListOptions(svc.Users.Threads.List("me"), opts).Context(ctx)
-		resp, callErr := call.Do()
-		if callErr != nil {
-			return nil, "", callErr
-		}
-		return resp.Threads, resp.NextPageToken, nil
+		threads, selectedMessages, nextPageToken, err = newestMatchingThreads(ctx, svc, cursorAccount, query, page, c.Max, c.All)
+	} else {
+		threads, nextPageToken, err = loadPagedItems(page, c.All, func(pageToken string) ([]*gmail.Thread, string, error) {
+			opts := newGmailSearchRequestOptions(query, c.Max, pageToken)
+			call := applyGmailThreadListOptions(svc.Users.Threads.List("me"), opts).Context(ctx)
+			resp, callErr := call.Do()
+			if callErr != nil {
+				return nil, "", callErr
+			}
+			return resp.Threads, resp.NextPageToken, nil
+		})
 	}
-
-	threads, nextPageToken, err := loadPagedItems(page, c.All, fetch)
 	if err != nil {
 		return err
 	}

@@ -371,7 +371,7 @@ func tokenSourceForAvailableAccountAuthWithStoredScopeCheck(
 		return nil, err
 	}
 
-	serviceAccountTS, saPath, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, serviceLabel, email, scopes)
+	serviceAccountTS, saPath, ok, err := tokenSourceForServiceAccountScopes(ctx, dependencies, serviceLabel, email, scopes, requireStoredGrant)
 	if err != nil {
 		return nil, fmt.Errorf("service account token source: %w", err)
 	}

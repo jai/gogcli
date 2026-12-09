@@ -514,7 +514,8 @@ as `drive.*` do not opt in to local file creation:
 gog --account you@example.com mcp --allow-tool drive_search,drive_get,drive_download
 ```
 
-A persistent policy may also name `drive_download` explicitly. Its tool inputs
+If a persistent policy applies, it must name `drive_download` explicitly.
+Runtime selectors can narrow that policy. The tool inputs
 are `file_id`, optional `format` (the existing Drive export formats), and
 `max_bytes` from 1 to 20 MiB (default 20 MiB). Binary files download as-is;
 Google-native files use the CLI's default export format unless one is supplied.
@@ -529,11 +530,14 @@ authorized file transfer mechanism. Treat downloaded content as untrusted.
 
 Each MCP server retains at most five artifacts, each at most 20 MiB, reserving a
 slot while a download runs. Oversize streams fail and their partial files are
-removed, including when Content-Length is absent. Failed/timed-out calls release
-their slots. Completed artifacts expire after fifteen minutes; clean server
-shutdown removes all of its artifacts. Abrupt termination can leave private
-OS temporary files for OS/operator cleanup. Copying a file transfers ownership
-to the client; those copies are not managed or deleted by gog.
+removed, including when Content-Length is absent. A slot is released after
+its directory is removed. Gog attempts removal at fifteen-minute expiry, after
+a failed or timed-out download, and at server shutdown. If the OS blocks
+removal, such as when a client holds the file open, the directory keeps its slot
+and gog retries while the server process is running. Shutdown cleanup is best
+effort. A directory may remain in the OS temporary folder if the process exits
+before removal succeeds. Copying a file transfers ownership to the client;
+those copies are not managed or deleted by gog.
 
 `--max-output-bytes` bounds the JSON receipt independently of downloaded bytes.
 Do not combine this tool with global `--results-only` or `--select`, which would

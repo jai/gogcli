@@ -13,6 +13,7 @@ import (
 
 	"github.com/openclaw/gogcli/internal/config"
 	gogapi "github.com/openclaw/gogcli/internal/googleapi"
+	"github.com/openclaw/gogcli/internal/googleauth"
 	"github.com/openclaw/gogcli/internal/zoom"
 )
 
@@ -90,7 +91,27 @@ func Format(err error) string {
 
 	var missing *config.ServiceAccountKeyMissingError
 	if errors.As(err, &missing) {
-		return fmt.Sprintf("Service account key %q is missing from the keyring. Store the original service account JSON again: gog auth service-account set <email> --key <service-account.json> --keyring", missing.Key)
+		command := "gog auth service-account set <email> --key <service-account.json> --keyring"
+
+		preset := googleauth.GmailScopeMode("")
+		if missing.GmailScope != nil {
+			preset = googleauth.GmailScopeMode(*missing.GmailScope)
+		}
+
+		switch preset {
+		case googleauth.GmailScopeFull, googleauth.GmailScopeReadonly, googleauth.GmailScopeSend, googleauth.GmailScopeReadSend:
+			command += " --gmail-scope " + string(preset)
+		case "":
+			if missing.GmailScope != nil {
+				break
+			}
+
+			fallthrough
+		default:
+			command += " --gmail-scope <full|readonly|send|read-send> (choose the original Gmail preset, or full for a previously unscoped key)"
+		}
+
+		return fmt.Sprintf("Service account key %q is missing from the keyring. Store the original service account JSON again: %s", missing.Key, command)
 	}
 
 	if errors.Is(err, keyring.ErrKeyNotFound) {

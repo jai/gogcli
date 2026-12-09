@@ -20,22 +20,31 @@ import (
 const (
 	mcpArtifactMaxBytes = 20 * 1024 * 1024
 	mcpArtifactTTL      = 15 * time.Minute
+	mcpArtifactRetry    = 5 * time.Second
 	mcpArtifactSlots    = 5
 )
 
 type mcpArtifactStore struct {
-	mu     sync.Mutex
-	dirs   map[string]*time.Timer
-	closed bool
+	mu        sync.Mutex
+	dirs      map[string]*time.Timer
+	closed    bool
+	removeAll func(string) error
 }
 
 func (s *mcpArtifactStore) reserve() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || len(s.dirs) >= mcpArtifactSlots {
+	if s.closed {
+		return "", fmt.Errorf("MCP artifact store is closed")
+	}
+	if len(s.dirs) >= mcpArtifactSlots {
 		return "", fmt.Errorf("MCP artifact capacity reached (5 files); wait for expiry")
 	}
-	dir, err := os.MkdirTemp("", "gog-mcp-artifact-")
+	tempRoot, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(tempRoot, "gog-mcp-artifact-")
 	if err != nil {
 		return "", err
 	}
@@ -46,45 +55,73 @@ func (s *mcpArtifactStore) reserve() (string, error) {
 	return dir, nil
 }
 
+func (s *mcpArtifactStore) removeDirectory(dir string) error {
+	if s.removeAll != nil {
+		return s.removeAll(dir)
+	}
+	return os.RemoveAll(dir)
+}
+
 func (s *mcpArtifactStore) remove(dir string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if timer, ok := s.dirs[dir]; ok {
-		if timer != nil {
-			timer.Stop()
-		}
-		_ = os.RemoveAll(dir)
-		delete(s.dirs, dir)
-	}
+	s.removeLocked(dir)
 }
 
-func (s *mcpArtifactStore) expire(dir string) time.Time {
+func (s *mcpArtifactStore) removeLocked(dir string) {
+	timer, ok := s.dirs[dir]
+	if !ok {
+		return
+	}
+	if timer != nil {
+		timer.Stop()
+	}
+	if err := s.removeDirectory(dir); err != nil {
+		// An expired or failed download still uses its slot until it is gone.
+		s.scheduleRemovalLocked(dir, mcpArtifactRetry)
+		return
+	}
+	delete(s.dirs, dir)
+}
+
+func (s *mcpArtifactStore) scheduleRemovalLocked(dir string, delay time.Duration) {
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.dirs[dir] == timer {
+			s.removeLocked(dir)
+		}
+	})
+	s.dirs[dir] = timer
+}
+
+func (s *mcpArtifactStore) expire(dir string) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	expires := time.Now().Add(mcpArtifactTTL)
-	if !s.closed {
-		s.dirs[dir] = time.AfterFunc(mcpArtifactTTL, func() { s.remove(dir) })
+	if timer, ok := s.dirs[dir]; s.closed || !ok || timer != nil {
+		return time.Time{}, false
 	}
-	return expires
+	expires := time.Now().Add(mcpArtifactTTL)
+	s.scheduleRemovalLocked(dir, mcpArtifactTTL)
+	return expires, true
 }
 
 func (s *mcpArtifactStore) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closed = true
-	for dir, timer := range s.dirs {
-		if timer != nil {
-			timer.Stop()
-		}
-		_ = os.RemoveAll(dir)
-		delete(s.dirs, dir)
+	// Try every remaining directory immediately. Retry failures for as long
+	// as the process lives, without holding up shutdown on a locked file.
+	for dir := range s.dirs {
+		s.removeLocked(dir)
 	}
 }
 
 func mcpDriveDownloadTool() mcpToolSpec {
 	return mcpToolSpec{
 		Name: "drive_download", Service: "drive", Risk: mcpRiskRead,
-		Description: "Download a Drive file or export a Google document to a server-owned local artifact. Up to 20 MiB, 5 retained files per server, expires after 15 minutes or server shutdown. Local clients must copy the artifact before expiry. Requires explicit drive_download selection.",
+		Description: "Download a Drive file or export a Google document to a server-owned local artifact. Up to 20 MiB, 5 retained files per server, expires after 15 minutes or server shutdown. Removal is retried if blocked by the OS while the server process lives. Local clients must copy the artifact before expiry. Requires explicit drive_download selection.",
 		Options: []mcp.ToolOption{
 			mcp.WithIdempotentHintAnnotation(false),
 			mcp.WithString("file_id", mcp.Required(), mcp.Description("Drive file ID")),
@@ -179,7 +216,10 @@ func mcpRunDownloadTool(ctx context.Context, opts mcpRunOptions) *mcp.CallToolRe
 	if err != nil || closeErr != nil {
 		return mcp.NewToolResultError("cannot hash downloaded artifact")
 	}
-	expires := store.expire(dir)
+	expires, available := store.expire(dir)
+	if !available {
+		return mcp.NewToolResultError("artifact store closed before download completed")
+	}
 	success = true
 	return mcp.NewToolResultStructuredOnly(mcpCommandResult{Tool: opts.tool.Name, Service: opts.tool.Service, Risk: string(opts.tool.Risk), Stdout: map[string]any{
 		"artifact_id": filepath.Base(dir), "path": path, "size": info.Size(), "sha256": hex.EncodeToString(hash.Sum(nil)), "expires_at": expires.UTC().Format(time.RFC3339),

@@ -2,6 +2,8 @@
 
 ## 0.48.4 - Unreleased
 
+- Integration: keep Gmail newest-search scans bounded and verify mailbox identity for cursors under alternate authentication, preserve service-account Gmail presets on recovery and required batch-delete scopes, and enforce explicit MCP download policy and artifact quotas through cleanup failures. (jai/gogcli#1)
+
 - Integration: bind dropdown selection and placement to one revision, reject ambiguous tabs and ID-shaped label guesses, keep anchored batches first and atomic, and make Personal OAuth imports create-only with safe exact-path guidance. (jai/gogcli#1)
 
 - Integration: bind remote OAuth state to incremental-consent mode, remove fallback global styles and unused quoted inline resources, and keep Docs bullet clears from widening other formatting. (jai/gogcli#1)

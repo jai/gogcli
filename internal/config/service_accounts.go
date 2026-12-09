@@ -24,8 +24,9 @@ const serviceAccountKeyringKeyPrefix = "service-account/"
 
 // ServiceAccountKeyMissingError identifies a keyring reference whose entry is missing.
 type ServiceAccountKeyMissingError struct {
-	Key   string
-	Cause error
+	Key        string
+	GmailScope *string // nil means this reference does not record the old preset.
+	Cause      error
 }
 
 func (e *ServiceAccountKeyMissingError) Error() string {
@@ -43,7 +44,8 @@ type ServiceAccountSecrets interface {
 
 // serviceAccountKeyringRef is what the service account file holds when the key itself is in the keyring.
 type serviceAccountKeyringRef struct {
-	KeyringKey string `json:"gog_keyring_key"`
+	KeyringKey string          `json:"gog_keyring_key"`
+	GmailScope json.RawMessage `json:"gog_gmail_scope,omitempty"`
 }
 
 type ServiceAccountFile struct {
@@ -130,16 +132,30 @@ func (s *ServiceAccountStore) WriteKeyring(email string, data []byte) (string, e
 	oldKey, hadKeyringCopy := s.keyringKeyAt(path)
 	// A fresh key keeps failed writes and separate layouts from replacing a live credential.
 	key := serviceAccountKeyringKeyPrefix + strings.ToLower(strings.TrimSpace(email)) + "/" + rand.Text()
-	if setErr := store.SetSecret(key, data); setErr != nil {
-		return "", fmt.Errorf("store service account key in keyring: %w", setErr)
+	ref := serviceAccountKeyringRef{KeyringKey: key}
+
+	var metadata struct {
+		GmailScope string `json:"gog_gmail_scope"`
+	}
+	if json.Unmarshal(data, &metadata) == nil {
+		// Record even an empty preset so an unscoped key can be distinguished
+		// from an older reference whose missing key may have been restricted.
+		ref.GmailScope, err = json.Marshal(metadata.GmailScope)
+		if err != nil {
+			return "", fmt.Errorf("encode service account scope metadata: %w", err)
+		}
 	}
 
-	ref, err := json.Marshal(serviceAccountKeyringRef{KeyringKey: key})
+	encoded, err := json.Marshal(ref)
 	if err != nil {
 		return "", fmt.Errorf("encode service account keyring reference: %w", err)
 	}
 
-	if err := WriteFileAtomic(path, ref, 0o600); err != nil {
+	if setErr := store.SetSecret(key, data); setErr != nil {
+		return "", fmt.Errorf("store service account key in keyring: %w", setErr)
+	}
+
+	if err := WriteFileAtomic(path, encoded, 0o600); err != nil {
 		cleanupErr := store.DeleteSecret(key)
 		return "", errors.Join(fmt.Errorf("write service account: %w", err), cleanupErr)
 	}
@@ -334,7 +350,7 @@ func (s *ServiceAccountStore) secrets() (ServiceAccountSecrets, error) {
 // ResolveKey returns the key JSON for the contents of a service account file: the contents themselves,
 // or the key in the keyring when the file holds only a reference to it.
 func (s *ServiceAccountStore) ResolveKey(data []byte) ([]byte, error) {
-	key, ok := keyringKeyFromServiceAccountFile(data)
+	ref, ok := serviceAccountReference(data)
 	if !ok {
 		return data, nil
 	}
@@ -344,9 +360,14 @@ func (s *ServiceAccountStore) ResolveKey(data []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	data, err = store.GetSecret(key)
+	data, err = store.GetSecret(ref.KeyringKey)
 	if errors.Is(err, keyring.ErrKeyNotFound) {
-		return nil, &ServiceAccountKeyMissingError{Key: key, Cause: err}
+		var preset *string
+		if decodeErr := json.Unmarshal(ref.GmailScope, &preset); decodeErr != nil {
+			preset = nil // A failed decode may have allocated an empty string.
+		}
+
+		return nil, &ServiceAccountKeyMissingError{Key: ref.KeyringKey, GmailScope: preset, Cause: err}
 	}
 
 	if err != nil {
@@ -358,7 +379,7 @@ func (s *ServiceAccountStore) ResolveKey(data []byte) ([]byte, error) {
 
 // IsServiceAccountKeyringReference reports whether service account file contents are a keyring reference.
 func IsServiceAccountKeyringReference(data []byte) bool {
-	_, ok := keyringKeyFromServiceAccountFile(data)
+	_, ok := serviceAccountReference(data)
 
 	return ok
 }
@@ -370,7 +391,9 @@ func (s *ServiceAccountStore) keyringKeyAt(path string) (string, bool) {
 		return "", false
 	}
 
-	return keyringKeyFromServiceAccountFile(data)
+	ref, ok := serviceAccountReference(data)
+
+	return ref.KeyringKey, ok
 }
 
 func (s *ServiceAccountStore) removeKeyringCopy(path string) error {
@@ -395,15 +418,15 @@ func (s *ServiceAccountStore) deleteKeyringKey(key string) error {
 	return nil
 }
 
-func keyringKeyFromServiceAccountFile(data []byte) (string, bool) {
+func serviceAccountReference(data []byte) (serviceAccountKeyringRef, bool) {
 	var ref serviceAccountKeyringRef
 	if err := json.Unmarshal(data, &ref); err != nil {
-		return "", false
+		return serviceAccountKeyringRef{}, false
 	}
 
-	key := strings.TrimSpace(ref.KeyringKey)
+	ref.KeyringKey = strings.TrimSpace(ref.KeyringKey)
 
-	return key, strings.HasPrefix(key, serviceAccountKeyringKeyPrefix)
+	return ref, strings.HasPrefix(ref.KeyringKey, serviceAccountKeyringKeyPrefix)
 }
 
 func (s *ServiceAccountStore) ensureDataDir() error {
