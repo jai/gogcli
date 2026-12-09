@@ -521,7 +521,9 @@ are `file_id`, optional `format` (the existing Drive export formats), and
 Google-native files use the CLI's default export format unless one is supplied.
 Shortcuts resolve through the same CLI path. The tool does not mutate Drive.
 
-The server creates a private temporary directory and chooses the output path;
+The MCP download tool is unavailable on Windows and refuses calls before
+artifact creation or provider work. Ordinary `gog drive download` is unchanged.
+On macOS and Linux, the server creates a private temporary directory and chooses the output path;
 Drive filenames and tool callers cannot select local destinations. Successful
 calls return `stdout.artifact_id`, `path`, `size`, `sha256`, and `expires_at`.
 The path is local to the server host, not a remote URL or MCP resource. Local

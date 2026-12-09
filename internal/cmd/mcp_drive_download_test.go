@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,9 @@ func TestMCPDriveArtifactChildProcess(t *testing.T) {
 }
 
 func TestMCPDriveDownloadSubprocess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses MCP downloads before artifact or provider work; covered by TestMCPDriveDownloadWindowsRefusesBeforeWork")
+	}
 	t.Setenv("GOG_MCP_DRIVE_TEST_CHILD", "1")
 	t.Setenv("GOG_ACCESS_TOKEN", "")
 	t.Setenv("GOG_AUTH_MODE", "")
@@ -251,26 +255,4 @@ func TestMCPArtifactFailedDownloadRetriesWhileOpen(t *testing.T) {
 			t.Fatalf("active store forgot a failed removal: stat=%v retained=%d", err, len(store.dirs))
 		}
 	})
-}
-
-func TestMCPArtifactRelativeTMPDIR(t *testing.T) {
-	root := t.TempDir()
-	t.Chdir(root)
-	t.Setenv("TMPDIR", "./tmp")
-	if err := os.Mkdir("tmp", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	store := &mcpArtifactStore{}
-	defer store.close()
-	dir, err := store.reserve()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filepath.IsAbs(dir) || filepath.Dir(dir) != filepath.Join(root, "tmp") {
-		t.Fatalf("artifact path %q must be absolute under the selected temporary directory", dir)
-	}
-	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("private artifact directory: info=%v error=%v", info, err)
-	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,7 +122,7 @@ func (s *mcpArtifactStore) close() {
 func mcpDriveDownloadTool() mcpToolSpec {
 	return mcpToolSpec{
 		Name: "drive_download", Service: "drive", Risk: mcpRiskRead,
-		Description: "Download a Drive file or export a Google document to a server-owned local artifact. Up to 20 MiB, 5 retained files per server, expires after 15 minutes or server shutdown. Removal is retried if blocked by the OS while the server process lives. Local clients must copy the artifact before expiry. Requires explicit drive_download selection.",
+		Description: "Download a Drive file or export a Google document to a server-owned local artifact. Up to 20 MiB, 5 retained files per server, expires after 15 minutes or server shutdown. Removal is retried if blocked by the OS while the server process lives. Local clients must copy the artifact before expiry. Requires explicit drive_download selection. Unavailable on Windows.",
 		Options: []mcp.ToolOption{
 			mcp.WithIdempotentHintAnnotation(false),
 			mcp.WithString("file_id", mcp.Required(), mcp.Description("Drive file ID")),
@@ -151,6 +152,11 @@ func mcpDriveDownloadTool() mcpToolSpec {
 }
 
 func mcpRunDownloadTool(ctx context.Context, opts mcpRunOptions) *mcp.CallToolResult {
+	// Unix modes do not guarantee private Windows artifacts, and a protected
+	// child ACL alone cannot prevent replacement through a shared temp parent.
+	if runtime.GOOS == "windows" {
+		return mcp.NewToolResultError("MCP Drive downloads are unavailable on Windows: private artifact storage is not supported")
+	}
 	store := opts.artifacts
 	dir, err := store.reserve()
 	if err != nil {
