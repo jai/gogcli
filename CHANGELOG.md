@@ -19,8 +19,6 @@
 - Auth: serialize rekey output publication, recheck concurrent replacement permission and refuse staged permission loss. (jai/gogcli#1)
 
 - Chat: add full SDK message output for list/search, get with markup selection, text-only update/edit, and confirmed delete with explicit reply deletion; preserve compact defaults and wrap nested rich content for agents. (jai/gogcli#1) — thanks @jai.
-- Auth: persist explicit Gmail scope presets for service accounts and validate them against a supplied DWD scope list before saving. (#1204) Thanks @eduard-k.
-- Gmail: add opt-in `search --newest` ordering by matching messages, with cross-page thread deduplication and matching-message dates. (#1211) Thanks @Username2481632.
 
 ## 0.49.0 - 2026-12-09
 
