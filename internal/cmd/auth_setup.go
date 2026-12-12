@@ -9,10 +9,13 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/alecthomas/kong"
+
 	"github.com/openclaw/gogcli/internal/authclient"
 	"github.com/openclaw/gogcli/internal/config"
 	"github.com/openclaw/gogcli/internal/googleapi"
 	"github.com/openclaw/gogcli/internal/googleauth"
+	"github.com/openclaw/gogcli/internal/oauthclient"
 	"github.com/openclaw/gogcli/internal/outfmt"
 	"github.com/openclaw/gogcli/internal/ui"
 )
@@ -28,10 +31,18 @@ type AuthSetupCmd struct {
 	Login         bool   `name:"login" help:"Run browser OAuth after project/client setup"`
 	ForceConsent  bool   `name:"force-consent" help:"Force OAuth consent when --login runs"`
 	OpenConsole   bool   `name:"open-console" help:"Open the OAuth client page for the selected project"`
+	Personal      bool   `name:"personal" help:"Use Google Cloud Personal mode: a single-account Desktop client from one page, no gcloud or consent-screen setup"`
 }
+
+// googleCloudPersonalModeURL is the Personal mode link Google publishes for
+// Desktop clients in "Configure Google Workspace MCP servers" and the
+// Workspace CLI guide. Keep it verbatim; the parameters are undocumented.
+const googleCloudPersonalModeURL = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true"
 
 type authSetupResult struct {
 	Status           string   `json:"status"`
+	Mode             string   `json:"mode,omitempty"`
+	PersonalURL      string   `json:"personal_url,omitempty"`
 	Project          string   `json:"project,omitempty"`
 	GcloudAccount    string   `json:"gcloud_account,omitempty"`
 	Services         []string `json:"services"`
@@ -42,7 +53,7 @@ type authSetupResult struct {
 	NextSteps        []string `json:"next_steps"`
 }
 
-func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
+func (c *AuthSetupCmd) Run(ctx context.Context, kctx *kong.Context, flags *RootFlags) error {
 	readonly := readOnlyEnabled(flags)
 	services, err := parseAuthServices(c.ServicesCSV)
 	if err != nil {
@@ -58,40 +69,19 @@ func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
 	}
 
 	project := strings.TrimSpace(c.Project)
+	if c.Personal && (project != "" || c.CreateProject || c.EnableAPIs) {
+		return usage("--personal cannot be combined with --gcloud-project, --create-project or --enable-apis (Personal mode creates or selects the project in the browser)")
+	}
 	account := ""
 	gcloudAvailable := authSetupGcloudAvailable()
-	if gcloudAvailable {
+	if gcloudAvailable && !c.Personal {
 		account, _ = authSetupGcloudValue(ctx, "account")
 		if project == "" {
 			project, _ = authSetupGcloudValue(ctx, "project")
 		}
 	}
-	if project != "" && !validGoogleCloudProjectID(project) {
-		return usagef("invalid --gcloud-project %q (use 6-30 lowercase letters, digits, or hyphens; start with a letter)", project)
-	}
-	if c.CreateProject && project == "" {
-		return usage("--create-project requires --gcloud-project")
-	}
-	if c.EnableAPIs && project == "" {
-		return usage("--enable-apis requires --gcloud-project or an active gcloud project")
-	}
-	if c.OpenConsole && project == "" {
-		return usage("--open-console requires --gcloud-project or an active gcloud project")
-	}
-	if readonly && (c.CreateProject || c.EnableAPIs) && (flags == nil || !flags.DryRun) {
-		return fmt.Errorf("%w: auth setup project/API mutations are disabled", googleapi.ErrReadOnly)
-	}
-	if (c.CreateProject || c.EnableAPIs) && !gcloudAvailable && (flags == nil || !flags.DryRun) {
-		return usage("gcloud is required for --create-project or --enable-apis; install it or omit those flags for manual guidance")
-	}
-	if c.Login && strings.TrimSpace(c.Email) == "" {
-		return usage("--login requires an email argument")
-	}
-	if c.Login && flags != nil && flags.NoInput && !flags.DryRun {
-		return usage("--login requires interactive browser input; omit --no-input or run `gog auth import`")
-	}
-	if c.OpenConsole && flags != nil && flags.NoInput && !flags.DryRun {
-		return usage("--open-console is not available with --no-input")
+	if err := c.validate(flags, readonly, project, gcloudAvailable); err != nil {
+		return err
 	}
 
 	plan := map[string]any{
@@ -99,6 +89,7 @@ func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
 		"project_name":     strings.TrimSpace(c.ProjectName),
 		"services":         serviceNames,
 		"apis":             apiIDs,
+		"personal":         c.Personal,
 		"create_project":   c.CreateProject,
 		"enable_apis":      c.EnableAPIs,
 		"credentials_file": strings.TrimSpace(c.Credentials),
@@ -118,6 +109,10 @@ func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
 		Services:      serviceNames,
 		APIs:          apiIDs,
 		NextSteps:     []string{},
+	}
+	if c.Personal {
+		result.Mode = "personal"
+		result.PersonalURL = googleCloudPersonalModeURL
 	}
 
 	if c.CreateProject {
@@ -143,20 +138,31 @@ func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
 		result.APIsEnabled = true
 	}
 
+	clientOverride := authclient.ClientOverrideFromContext(ctx)
+	if c.Personal && !flagOnCommandLine(kctx, "client") {
+		clientOverride = ""
+	}
 	if credentials := strings.TrimSpace(c.Credentials); credentials != "" {
-		if err := runAuthSetupCredentials(ctx, flags, credentials, strings.TrimSpace(c.Email)); err != nil {
+		if c.Personal && clientOverride == "" {
+			return usage("--personal --credentials requires an explicit --client with an unused label dedicated to this Personal setup")
+		}
+		if err := runAuthSetupCredentials(ctx, flags, credentials, strings.TrimSpace(c.Email), c.Personal); err != nil {
 			return err
 		}
 		result.CredentialsSaved = true
 	}
 
 	if c.OpenConsole {
-		if err := openURL(ctx, googleCloudOAuthClientsURL(project)); err != nil {
+		targetURL := googleCloudOAuthClientsURL(project)
+		if c.Personal {
+			targetURL = googleCloudPersonalModeURL
+		}
+		if err := openURL(ctx, targetURL); err != nil {
 			return fmt.Errorf("open OAuth client page: %w", err)
 		}
 	}
 
-	result.NextSteps = authSetupNextSteps(c, result, gcloudAvailable, authclient.ClientOverrideFromContext(ctx), readonly)
+	result.NextSteps = authSetupNextSteps(c, result, gcloudAvailable, clientOverride, readonly)
 	if c.Login {
 		return (&AuthAddCmd{
 			Email:        strings.TrimSpace(c.Email),
@@ -168,7 +174,40 @@ func (c *AuthSetupCmd) Run(ctx context.Context, flags *RootFlags) error {
 	return writeAuthSetupResult(ctx, result)
 }
 
-func runAuthSetupCredentials(ctx context.Context, flags *RootFlags, path string, email string) error {
+func (c *AuthSetupCmd) validate(flags *RootFlags, readonly bool, project string, gcloudAvailable bool) error {
+	dryRun := flags != nil && flags.DryRun
+	noInput := flags != nil && flags.NoInput && !dryRun
+	if project != "" && !validGoogleCloudProjectID(project) {
+		return usagef("invalid --gcloud-project %q (use 6-30 lowercase letters, digits, or hyphens; start with a letter)", project)
+	}
+	if c.CreateProject && project == "" {
+		return usage("--create-project requires --gcloud-project")
+	}
+	if c.EnableAPIs && project == "" {
+		return usage("--enable-apis requires --gcloud-project or an active gcloud project")
+	}
+	if c.OpenConsole && !c.Personal && project == "" {
+		return usage("--open-console requires --gcloud-project, an active gcloud project, or --personal")
+	}
+	if readonly && (c.CreateProject || c.EnableAPIs) && !dryRun {
+		return fmt.Errorf("%w: auth setup project/API mutations are disabled", googleapi.ErrReadOnly)
+	}
+	if (c.CreateProject || c.EnableAPIs) && !gcloudAvailable && !dryRun {
+		return usage("gcloud is required for --create-project or --enable-apis; install it or omit those flags for manual guidance")
+	}
+	if c.Login && strings.TrimSpace(c.Email) == "" {
+		return usage("--login requires an email argument")
+	}
+	if c.Login && noInput {
+		return usage("--login requires interactive browser input; omit --no-input or run `gog auth import`")
+	}
+	if c.OpenConsole && noInput {
+		return usage("--open-console is not available with --no-input")
+	}
+	return nil
+}
+
+func runAuthSetupCredentials(ctx context.Context, flags *RootFlags, path string, email string, personal bool) error {
 	client, err := authSetupClient(ctx, email)
 	if err != nil {
 		return err
@@ -188,10 +227,17 @@ func runAuthSetupCredentials(ctx context.Context, flags *RootFlags, path string,
 	if flags != nil && flags.DryRun {
 		return nil
 	}
+	if personal {
+		return createPersonalAuthSetupCredentials(ctx, client, credentials)
+	}
 	store, err := commandOAuthCredentialsStore(ctx)
 	if err != nil {
 		return err
 	}
+	return writeAuthSetupCredentials(store, client, credentials)
+}
+
+func writeAuthSetupCredentials(store *oauthclient.CredentialsStore, client string, credentials config.ClientCredentials) error {
 	if err := store.Write(client, credentials, false); err != nil {
 		return fmt.Errorf("store OAuth client credentials: %w", err)
 	}
@@ -209,35 +255,52 @@ func authSetupClient(ctx context.Context, email string) (string, error) {
 
 func authSetupNextSteps(c *AuthSetupCmd, result authSetupResult, gcloudAvailable bool, clientOverride string, readonly bool) []string {
 	steps := make([]string, 0, 6)
+	client := strings.TrimSpace(clientOverride)
+	if c.Personal && client == "" {
+		client = "personal"
+		steps = append(steps, "Choose an unused client label for this Personal setup. Use `--client personal` if that label is available, or replace `personal` with a unique label")
+	}
 	gogCommand := "gog"
-	if client := strings.TrimSpace(clientOverride); client != "" {
+	if client != "" {
 		gogCommand += " --client " + client
-	}
-	if !gcloudAvailable {
-		steps = append(steps, "Install gcloud, or create/select a Google Cloud project manually")
-	} else if result.GcloudAccount == "" {
-		steps = append(steps, "Run `gcloud auth login`")
-	}
-	if result.Project == "" {
-		steps = append(steps, "Choose a project with `--gcloud-project PROJECT_ID` or `gcloud config set project PROJECT_ID`")
-	} else {
-		steps = append(steps,
-			"Configure OAuth consent: "+googleCloudConsentURL(result.Project),
-			"Create a Desktop OAuth client and download its JSON: "+googleCloudOAuthClientsURL(result.Project),
-		)
-	}
-	if !result.CredentialsSaved {
-		steps = append(steps, "Store the download with `"+gogCommand+" auth credentials /path/to/client_secret.json`")
 	}
 	authCommand := gogCommand
 	if readonly {
 		authCommand += " --readonly"
 	}
-	if strings.TrimSpace(c.Email) != "" {
-		steps = append(steps, fmt.Sprintf("Authorize with `%s auth add %s --services %s`", authCommand, strings.TrimSpace(c.Email), strings.Join(result.Services, ",")))
-	} else {
-		steps = append(steps, "Authorize with `"+authCommand+" auth add you@example.com --services "+strings.Join(result.Services, ",")+"`")
+	email := strings.TrimSpace(c.Email)
+	if email == "" {
+		email = "you@example.com"
 	}
+	if c.Personal && !result.CredentialsSaved {
+		return append(steps,
+			"Check that your browser is signed in as "+email+" only, or use a private window; Personal mode uses whichever Google Account is active",
+			"Open Google's Personal mode page, choose or create a project, keep \"Desktop app\" and \"Use this client for an AI-powered agent\", and click Continue: "+googleCloudPersonalModeURL,
+			"In the \"OAuth client created\" dialog, click \"Download JSON\" before closing it; the secret can't be shown again",
+			fmt.Sprintf("Store and authorize in one step. Replace the entire example path argument with the exact downloaded path using shell completion, or shell-escape the full path. `%s auth setup %s --personal --services %s --credentials '/path/to/Downloads/client_secret_example.json' --login`", authCommand, email, strings.Join(result.Services, ",")),
+			"Only "+email+" can authorize this client (client_user_mismatch otherwise); APIs Google's page didn't enable must be enabled in the same project",
+			"Verify with `gog auth doctor --check`",
+		)
+	}
+	if !c.Personal {
+		if !gcloudAvailable {
+			steps = append(steps, "Install gcloud, or create/select a Google Cloud project manually (or pass --personal for single-account setup)")
+		} else if result.GcloudAccount == "" {
+			steps = append(steps, "Run `gcloud auth login`")
+		}
+		if result.Project == "" {
+			steps = append(steps, "Choose a project with `--gcloud-project PROJECT_ID` or `gcloud config set project PROJECT_ID`")
+		} else {
+			steps = append(steps,
+				"Configure OAuth consent: "+googleCloudConsentURL(result.Project),
+				"Create a Desktop OAuth client and download its JSON: "+googleCloudOAuthClientsURL(result.Project),
+			)
+		}
+	}
+	if !result.CredentialsSaved {
+		steps = append(steps, "Store the download with `"+gogCommand+" auth credentials /path/to/client_secret.json`")
+	}
+	steps = append(steps, fmt.Sprintf("Authorize with `%s auth add %s --services %s`", authCommand, email, strings.Join(result.Services, ",")))
 	steps = append(steps, "Verify with `gog auth doctor --check`")
 	return steps
 }
@@ -248,6 +311,12 @@ func writeAuthSetupResult(ctx context.Context, result authSetupResult) error {
 	}
 	u := ui.FromContext(ctx)
 	u.Out().Linef("status\t%s", result.Status)
+	if result.Mode != "" {
+		u.Out().Linef("mode\t%s", result.Mode)
+	}
+	if result.PersonalURL != "" {
+		u.Out().Linef("personal_url\t%s", result.PersonalURL)
+	}
 	if result.GcloudAccount != "" {
 		u.Out().Linef("gcloud_account\t%s", result.GcloudAccount)
 	}

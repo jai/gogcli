@@ -32,10 +32,12 @@
 
 ## Commit & Pull Request Guidelines
 
-- Create commits with `committer "<msg>" <file...>`; avoid manual staging.
+- Stage only the files you changed (`git add <file...>`, never `git add -A`) and commit with `git commit`.
 - Follow Conventional Commits + action-oriented subjects (e.g. `feat(cli): add --verbose to send`).
 - Group related changes; avoid bundling unrelated refactors.
 - PRs should summarize scope, note testing performed, and mention any user-facing changes or new flags.
+- Mention changes to output, account routing, or permissions in PRs.
+- Distinguish local fixtures from checks against a real Google account; do not imply live verification from mocked responses. Keep private mail, calendar, and document contents out of evidence.
 - PR review flow: when given a PR link, review via `gh pr view` / `gh pr diff` and do not change branches.
 - Maintain `CHANGELOG.md`: add user-visible changes to `Unreleased` as fixes and features land, with PR/issue references and contributor thanks. Finalize that section at release; do not put later work under an already published version. The release-time-only changelog exception for `openclaw/openclaw` does not apply to this repository.
 
@@ -50,3 +52,7 @@
 
 - Never commit OAuth client credential JSON files or tokens.
 - Prefer OS keychain backends; use `GOG_KEYRING_BACKEND=file` + `GOG_KEYRING_PASSWORD` only for headless environments.
+
+## Shared Maintainer Skills
+
+Before Crabbox work, read [shared skill installation](.agents/skills/AGENTS.md).

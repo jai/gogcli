@@ -122,7 +122,7 @@ func TestManualAuthURL_UsesPKCEAndPersistsVerifier(t *testing.T) {
 		t.Fatalf("code_verifier must not be exposed in auth URL, got %q", got)
 	}
 
-	st, ok, err := stateStore.load("", []string{"s1"}, false)
+	st, ok, err := stateStore.load("", []string{"s1"}, false, false)
 	if err != nil {
 		t.Fatalf("load manual state: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestManualStateStoreLoadDoesNotCreateDir(t *testing.T) {
 		t.Fatalf("NewManualStateStore: %v", err)
 	}
 
-	if _, ok, err := store.load("", []string{"scope"}, false); err != nil || ok {
+	if _, ok, err := store.load("", []string{"scope"}, false, false); err != nil || ok {
 		t.Fatalf("load = ok %v, err %v; want cache miss", ok, err)
 	}
 
@@ -280,7 +280,7 @@ func TestManualStateStoreSaveUsesPrivateModes(t *testing.T) {
 		t.Fatalf("NewManualStateStore: %v", err)
 	}
 
-	if saveErr := store.save("default", []string{"scope"}, false, "state123", testRedirectURI, testCodeVerifier); saveErr != nil {
+	if saveErr := store.save("default", []string{"scope"}, false, false, "state123", testRedirectURI, testCodeVerifier); saveErr != nil {
 		t.Fatalf("save: %v", saveErr)
 	}
 
@@ -370,7 +370,7 @@ func TestManualStateStoreExpiresState(t *testing.T) {
 	now := time.Date(2026, time.June, 13, 12, 0, 0, 0, time.UTC)
 
 	store.now = func() time.Time { return now }
-	if err := store.save("default", []string{"scope"}, false, "state123", testRedirectURI, testCodeVerifier); err != nil {
+	if err := store.save("default", []string{"scope"}, false, false, "state123", testRedirectURI, testCodeVerifier); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 

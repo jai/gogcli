@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/openclaw/gogcli/internal/config"
+	"github.com/openclaw/gogcli/internal/googleapi"
 )
 
 func mcpEnabledToolsForRun(ctx context.Context, cmd McpCmd, flags *RootFlags) ([]mcpToolSpec, string, error) {
@@ -29,7 +30,7 @@ func mcpEnabledToolsForRun(ctx context.Context, cmd McpCmd, flags *RootFlags) ([
 
 	account := ""
 	if len(cfg.MCP.Accounts) > 0 {
-		account, err = resolveMCPPolicyAccount(flags)
+		account, err = resolveMCPPolicyAccount(ctx, flags)
 		if err != nil {
 			return nil, "", fmt.Errorf("resolve account for MCP policy: %w", err)
 		}
@@ -42,8 +43,8 @@ func mcpEnabledToolsForRun(ctx context.Context, cmd McpCmd, flags *RootFlags) ([
 	return tools, account, err
 }
 
-func resolveMCPPolicyAccount(flags *RootFlags) (string, error) {
-	if hasDirectAccessToken(flags) || isADCAuthMode(flags) {
+func resolveMCPPolicyAccount(ctx context.Context, flags *RootFlags) (string, error) {
+	if hasDirectAccessToken(flags) || isADCAuthMode(flags) || googleapi.APIBaseURLEnabled(ctx) {
 		// Account values are only labels in these modes, so they must never select
 		// a per-account authorization policy. The global policy still applies.
 		return "", nil
@@ -113,23 +114,28 @@ func mcpEnabledToolsWithPolicy(cmd McpCmd, flags *RootFlags, policy config.MCPPo
 	if cmd.AllowGmailDelete && !policy.AllowGmailDelete {
 		return nil, usage("--allow-gmail-delete cannot widen the configured MCP policy")
 	}
-	return mcpFilterTools(policy, splitCommaValues(cmd.AllowTool), flags), nil
+	return mcpFilterTools(policy, splitCommaValues(cmd.AllowTool), flags, containsExactMCPTool(policy.AllowTools, "drive_download")), nil
 }
 
 func mcpEnabledTools(cmd McpCmd, flags *RootFlags) []mcpToolSpec {
+	runtimeAllow := splitCommaValues(cmd.AllowTool)
 	return mcpFilterTools(config.MCPPolicy{
 		AllowWrite:       cmd.AllowWrite,
 		AllowGmailSend:   cmd.AllowGmailSend,
 		AllowGmailDelete: cmd.AllowGmailDelete,
-	}, splitCommaValues(cmd.AllowTool), flags)
+	}, runtimeAllow, flags, containsExactMCPTool(runtimeAllow, "drive_download"))
 }
 
-func mcpFilterTools(policy config.MCPPolicy, runtimeAllow []string, flags *RootFlags) []mcpToolSpec {
+func mcpFilterTools(policy config.MCPPolicy, runtimeAllow []string, flags *RootFlags, allowDownload bool) []mcpToolSpec {
 	if flags != nil && flags.ReadOnly {
 		policy.AllowWrite = false
 	}
 	tools := make([]mcpToolSpec, 0, len(mcpAllTools()))
 	for _, tool := range mcpAllTools() {
+		if tool.Name == "drive_download" && !allowDownload {
+			continue
+		}
+
 		if tool.Risk != mcpRiskRead && !policy.AllowWrite {
 			continue
 		}
@@ -168,4 +174,13 @@ func mcpSelectorMatchesAnyTool(selector string) bool {
 
 func normalizeMCPAccount(account string) string {
 	return strings.ToLower(strings.TrimSpace(account))
+}
+
+func containsExactMCPTool(selectors []string, name string) bool {
+	for _, selector := range selectors {
+		if selector == name {
+			return true
+		}
+	}
+	return false
 }

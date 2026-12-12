@@ -21,7 +21,43 @@ Other options (Docker, Windows ZIPs, source builds) are documented on
 
 ## 2. Get an OAuth client
 
-For guided setup, inspect or execute the common `gcloud` path:
+### Option A: One account, Personal mode (no `gcloud`, no consent-screen setup)
+
+Google Cloud's [Personal mode](https://support.google.com/cloud/answer/15544987#personal-mode-onboarding) creates a single-account Desktop OAuth client from one page. It needs no consent-screen branding or test users, isn't subject to the 7-day test-user token expiry, and marks the client "Use this client for an AI-powered agent", which Google's hosted Workspace MCP servers require.
+
+1. Sign the browser into **only** the account you're setting up, or use a private window. The page uses whichever Google Account is active.
+2. Open Google's Personal mode page. gog opens the link Google publishes for Desktop clients:
+
+   ```bash
+   gog auth setup you@gmail.com --personal --open-console
+   ```
+
+3. Choose or create a project, keep "Desktop app" and "Use this client for an AI-powered agent", accept the terms and click **Continue**.
+4. In the "OAuth client created" dialog, click **Download JSON** before closing it. The secret can't be shown again.
+5. Choose an unused `--client` label dedicated to this Personal setup. Use
+   `personal` if it is available, or replace it with a unique label. Personal
+   imports require a new named slot. To store and authorize in one step, replace
+   the entire example path argument with your exact downloaded path using shell
+   completion, or shell-escape the full path.
+
+   ```bash
+   gog --client personal auth setup you@gmail.com --personal \
+     --credentials '/path/to/Downloads/client_secret_example.json' --login
+   ```
+
+Things to know:
+
+- **Create-only imports.** Personal setup refuses occupied client labels and secret-store access errors. The macOS Keychain and encrypted-file backends support safe creation; other backends refuse Personal imports instead of overwriting credentials. A failed metadata write can leave an occupied secret slot; choose a new label rather than retrying an overwrite.
+- **One account per client.** Only the Google Account that created the client can authorize it; any other account fails with `client_user_mismatch`. For several accounts, set up each one separately under its own `--client <name>` (see [Auth Clients](auth-clients.md)), or use Option B.
+- **One-time project choice.** A Personal mode project can't later become `External` or `Internal`, and an existing project can't become Personal mode.
+- **One client per machine.** A Personal mode project can hold several clients. Give each machine or agent its own, named for where it runs, by running the page again and choosing the same project. To cut off one machine, run `gog auth remove <email>` there (it deletes the local token only) and delete that machine's client in the Console.
+- **Revoking signs out every machine.** Google keeps one grant per account and project, not per client. Revoking any one token, or removing the app under the account's [third-party connections](https://myaccount.google.com/connections), signs out every machine using that project.
+- **Other APIs.** If a command needs an API the page didn't enable, enable it in the same project.
+- The page isn't in the Console's menus; it's reached through Google's link, which `--personal --open-console` opens.
+
+### Option B: Multi-account or custom project setup (`gcloud` / manual Console)
+
+For guided multi-user or custom project setup, inspect or execute the `gcloud` path:
 
 ```bash
 gog auth setup you@gmail.com --gcloud-project my-gog-project --enable-apis --open-console
@@ -124,6 +160,13 @@ gog auth manage
 `gog auth login` is an alias of this browser-based account manager. For account
 authorization without automatically opening a browser, use
 `gog auth add you@gmail.com --manual` (consent still happens in a browser).
+
+If Google's consent page hangs after you click **Allow**, retry with
+`gog auth add you@gmail.com --no-include-granted-scopes` and your existing
+`--services` and scope flags. This omits incremental authorization without
+changing the requested service scopes. For `--remote`, use the flag in both
+steps; the printed step 2 command includes it. This option applies to this
+authorization attempt, not future automatic reauthorization.
 Use `gog auth doctor --check --no-input` for unattended health checks instead
 of piping an interactive login flow through `head`.
 

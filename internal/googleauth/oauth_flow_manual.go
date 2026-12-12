@@ -87,7 +87,7 @@ func authorizeManualWithCode(
 	}
 
 	if cfg.RedirectURL == "" {
-		if cached, ok, err := opts.ManualStateStore.load(opts.Client, opts.Scopes, opts.ForceConsent); err != nil {
+		if cached, ok, err := opts.ManualStateStore.load(opts.Client, opts.Scopes, opts.ForceConsent, opts.DisableIncludeGrantedScopes); err != nil {
 			return "", err
 		} else if ok && cached.RedirectURI != "" {
 			cfg.RedirectURL = cached.RedirectURI
@@ -99,7 +99,7 @@ func authorizeManualWithCode(
 	}
 
 	if st.CodeVerifier == "" && gotState == "" {
-		if cached, ok, err := opts.ManualStateStore.load(opts.Client, opts.Scopes, opts.ForceConsent); err != nil {
+		if cached, ok, err := opts.ManualStateStore.load(opts.Client, opts.Scopes, opts.ForceConsent, opts.DisableIncludeGrantedScopes); err != nil {
 			return "", err
 		} else if ok && cfg.RedirectURL == cached.RedirectURI {
 			st = cached
@@ -219,7 +219,7 @@ func validateManualState(opts AuthorizeOptions, gotState string, gotRedirectURI 
 		return manualState{}, nil
 	}
 
-	if st.Client != opts.Client || st.ForceConsent != opts.ForceConsent || !scopesEqual(st.Scopes, opts.Scopes) {
+	if st.Client != opts.Client || st.ForceConsent != opts.ForceConsent || st.DisableIncludeGrantedScopes != opts.DisableIncludeGrantedScopes || !scopesEqual(st.Scopes, opts.Scopes) {
 		if opts.RequireState {
 			return manualState{}, errManualStateMismatch
 		}
@@ -293,7 +293,7 @@ func manualAuthSetup(ctx context.Context, opts AuthorizeOptions) (manualAuthSetu
 		redirectURIOverride = normalized
 	}
 
-	st, reused, err := opts.ManualStateStore.load(opts.Client, opts.Scopes, opts.ForceConsent)
+	st, reused, err := opts.ManualStateStore.load(opts.Client, opts.Scopes, opts.ForceConsent, opts.DisableIncludeGrantedScopes)
 	if err != nil {
 		return manualAuthSetupResult{}, err
 	}
@@ -329,6 +329,7 @@ func manualAuthSetup(ctx context.Context, opts AuthorizeOptions) (manualAuthSetu
 			opts.Client,
 			opts.Scopes,
 			opts.ForceConsent,
+			opts.DisableIncludeGrantedScopes,
 			state,
 			redirectURI,
 			codeVerifier,

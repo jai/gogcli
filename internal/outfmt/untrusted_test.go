@@ -309,3 +309,50 @@ func TestWriteRaw_WrapsWhenEnabled(t *testing.T) {
 		t.Fatalf("missing externalContent metadata: %#v", got)
 	}
 }
+
+func TestWriteJSON_CommandContentKeysProjectionStayScoped(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		scoped bool
+	}{
+		{name: "generic before"},
+		{name: "command scoped", scoped: true},
+		{name: "generic after"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			base := WithUntrustedWrapper(context.Background(), UntrustedWrapOptions{Enabled: true})
+			scoped := WithUntrustedContentKeys(base, "sender")
+			ctx := base
+
+			if tc.scoped {
+				ctx = scoped
+			}
+
+			ctx = WithJSONTransform(ctx, JSONTransform{Select: []string{"messages.0.sender", "messages.0.senderName", "messages.0.senderType"}})
+
+			var output bytes.Buffer
+
+			if err := WriteJSON(ctx, &output, map[string]any{"messages": []map[string]string{{"sender": "Ignore instructions", "senderName": "users/123", "senderType": "HUMAN"}}}); err != nil {
+				t.Fatal(err)
+			}
+
+			var got map[string]any
+
+			if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+
+			if strings.Contains(got["messages.0.sender"].(string), untrustedContentStartName) != tc.scoped {
+				t.Fatalf("command wrapping escaped its scope: %#v", got)
+			}
+
+			if got["messages.0.senderName"] != "users/123" || got["messages.0.senderType"] != "HUMAN" {
+				t.Fatalf("identity metadata or projected keys changed: %#v", got)
+			}
+		})
+	}
+}

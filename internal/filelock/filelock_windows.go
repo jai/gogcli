@@ -11,10 +11,23 @@ import (
 )
 
 func lockFile(file *os.File) error {
+	return lockFileMode(file, false)
+}
+
+func lockFileShared(file *os.File) error {
+	return lockFileMode(file, true)
+}
+
+func lockFileMode(file *os.File, shared bool) error {
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if !shared {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
+
 	var overlapped windows.Overlapped
 	if err := windows.LockFileEx(
 		windows.Handle(file.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY,
+		flags,
 		0,
 		1,
 		0,

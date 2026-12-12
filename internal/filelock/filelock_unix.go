@@ -11,8 +11,21 @@ import (
 )
 
 func lockFile(file *os.File) error {
+	return lockFileMode(file, false)
+}
+
+func lockFileShared(file *os.File) error {
+	return lockFileMode(file, true)
+}
+
+func lockFileMode(file *os.File, shared bool) error {
+	mode := unix.LOCK_EX
+	if shared {
+		mode = unix.LOCK_SH
+	}
+
 	// File descriptors are OS-assigned small integers; unix.Flock requires int.
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := unix.Flock(int(file.Fd()), mode|unix.LOCK_NB); err != nil {
 		return fmt.Errorf("flock: %w", err)
 	}
 

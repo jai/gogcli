@@ -14,6 +14,11 @@ The server registers a small set of typed tools such as `gmail_search`,
 specific `gog` operation, and returns a structured result containing the tool
 name, service, risk level, exit code, parsed stdout, and stderr.
 
+`gmail_search` and `calendar_events` return one bounded page. Pass the returned
+`nextPageToken` as the optional `page` argument to continue, keeping the same
+query, calendar, and time window. Omit `page` for the first request. Paging does
+not require write permission or change the maximum results per call.
+
 ## Quick start
 
 Start a read-only server for one account:
@@ -152,8 +157,8 @@ An account entry is a complete replacement for the global policy, not a partial
 merge. Account keys are matched case-insensitively after aliases and automatic
 account selection are resolved, then that resolved account is pinned for every
 MCP child command. Per-account policies require stored account credentials;
-direct access tokens and ADC can use only the global policy because an account
-label does not prove the authenticated principal. An omitted `allow_tools` value defaults to
+direct access tokens, ADC, and `GOG_GOOGLE_API_BASE_URL` can use only the global
+policy because an account label does not prove the authenticated principal. An omitted `allow_tools` value defaults to
 `["read"]`; an explicitly empty list is rejected. `allow_write: true` requires
 an explicit tool list so a typo cannot accidentally expose every write tool.
 
@@ -478,6 +483,10 @@ Defaults:
 - timeout: 60 seconds
 - max captured stdout/stderr: 102400 bytes each
 
+The timeout is an overall deadline that includes API requests and retry waits.
+The API retry budget does not extend it. Set `--timeout-seconds` explicitly when
+a tool call needs a longer quota-recovery window.
+
 Use command-specific limits too. For example, `docs_get` has a `max_bytes`
 argument, and search tools have `max` arguments.
 
@@ -495,6 +504,50 @@ Then verify through the MCP client entrypoint. In services and desktop MCP
 clients, most auth failures are environment inheritance problems: missing
 `GOG_ACCOUNT`, missing file-keyring password, different `GOG_HOME`, or a
 different OAuth client selected by `--client`.
+
+## Drive download artifacts
+
+Enable `drive_download` explicitly; default read tools and broad selectors such
+as `drive.*` do not opt in to local file creation:
+
+```bash
+gog --account you@example.com mcp --allow-tool drive_search,drive_get,drive_download
+```
+
+If a persistent policy applies, it must name `drive_download` explicitly.
+Runtime selectors can narrow that policy. The tool inputs
+are `file_id`, optional `format` (the existing Drive export formats), and
+`max_bytes` from 1 to 20 MiB (default 20 MiB). Binary files download as-is;
+Google-native files use the CLI's default export format unless one is supplied.
+Shortcuts resolve through the same CLI path. The tool does not mutate Drive.
+
+The MCP download tool is unavailable on Windows and refuses calls before
+artifact creation or provider work. Ordinary `gog drive download` is unchanged.
+On macOS and Linux, the server creates a private temporary directory and chooses the output path;
+Drive filenames and tool callers cannot select local destinations. Successful
+calls return `stdout.artifact_id`, `path`, `size`, `sha256`, and `expires_at`.
+The path is local to the server host, not a remote URL or MCP resource. Local
+clients may read/copy it before expiry; remote clients need an independent,
+authorized file transfer mechanism. Treat downloaded content as untrusted.
+
+Each MCP server retains at most five artifacts, each at most 20 MiB, reserving a
+slot while a download runs. Oversize streams fail and their partial files are
+removed, including when Content-Length is absent. A slot is released after
+its directory is removed. Gog attempts removal at fifteen-minute expiry, after
+a failed or timed-out download, and at server shutdown. If the OS blocks
+removal, such as when a client holds the file open, the directory keeps its slot
+and gog retries while the server process is running. Shutdown cleanup is best
+effort. A directory may remain in the OS temporary folder if the process exits
+before removal succeeds. Copying a file transfers ownership to the client;
+those copies are not managed or deleted by gog.
+
+`--max-output-bytes` bounds the JSON receipt independently of downloaded bytes.
+Do not combine this tool with global `--results-only` or `--select`, which would
+discard required receipt metadata. Ordinary CLI downloads additionally support
+`--max-bytes` for new file output (no `--overwrite`, stdout, or `--tab`).
+
+This artifact contract can be reused for future Gmail exports; the separate
+Gmail/Calendar MCP proposal is not enabled by this feature.
 
 ## Troubleshooting
 

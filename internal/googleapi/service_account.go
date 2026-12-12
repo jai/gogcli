@@ -2,13 +2,19 @@ package googleapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+
+	"github.com/openclaw/gogcli/internal/googleauth"
 )
+
+var errServiceAccountGmailScope = errors.New("service account Gmail scope is insufficient")
 
 func serviceAccountSubject(subject string, serviceAccountEmail string) string {
 	subject = strings.TrimSpace(subject)
@@ -43,6 +49,7 @@ func tokenSourceForServiceAccountScopes(
 	serviceLabel string,
 	email string,
 	scopes []string,
+	requireOperationScopes bool,
 ) (oauth2.TokenSource, string, bool, error) {
 	store, err := dependencies.serviceAccountStore()
 	if err != nil {
@@ -56,6 +63,25 @@ func tokenSourceForServiceAccountScopes(
 
 	if !exists {
 		return nil, "", false, nil
+	}
+
+	if serviceLabel == "gmail" {
+		mode, registered, scopeErr := googleauth.ServiceAccountGmailScopes(file.Data)
+		if scopeErr != nil {
+			return nil, "", false, fmt.Errorf("service account Gmail scopes: %w", scopeErr)
+		}
+
+		if registered != nil {
+			if !requireOperationScopes {
+				scopes = registered
+			} else if mode != googleauth.GmailScopeFull {
+				for _, scope := range scopes {
+					if !slices.Contains(registered, scope) {
+						return nil, "", false, fmt.Errorf("%w: Gmail preset %s does not authorize required scope %s", errServiceAccountGmailScope, mode, scope)
+					}
+				}
+			}
+		}
 	}
 
 	ts, err := dependencies.serviceAccountTokenSource(ctx, file.Data, email, scopes)

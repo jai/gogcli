@@ -265,7 +265,7 @@ func TestAuthorize_Manual_AuthCode(t *testing.T) {
 		return config.ClientCredentials{ClientID: "id", ClientSecret: "secret"}, nil
 	}
 
-	if err := stateStore.save("", []string{"s1"}, false, "state123", testRedirectURI, testCodeVerifier); err != nil {
+	if err := stateStore.save("", []string{"s1"}, false, false, "state123", testRedirectURI, testCodeVerifier); err != nil {
 		t.Fatalf("save manual state: %v", err)
 	}
 
@@ -314,7 +314,7 @@ func TestAuthorize_Manual_AuthCode_WithRedirectURI(t *testing.T) {
 	}
 
 	wantRedirectURI := "https://host.example/oauth2/callback"
-	if err := stateStore.save("", []string{"s1"}, false, "state123", wantRedirectURI, testCodeVerifier); err != nil {
+	if err := stateStore.save("", []string{"s1"}, false, false, "state123", wantRedirectURI, testCodeVerifier); err != nil {
 		t.Fatalf("save manual state: %v", err)
 	}
 
@@ -377,7 +377,7 @@ func TestAuthorize_Manual_AuthURL_PrefersAuthURLRedirectOverOverride(t *testing.
 	}
 
 	redirectFromAuthURL := "https://from-auth-url.example/oauth2/callback"
-	if err := stateStore.save("", []string{"s1"}, false, "state123", redirectFromAuthURL, testCodeVerifier); err != nil {
+	if err := stateStore.save("", []string{"s1"}, false, false, "state123", redirectFromAuthURL, testCodeVerifier); err != nil {
 		t.Fatalf("save manual state: %v", err)
 	}
 
@@ -506,7 +506,7 @@ func TestAuthorize_Manual_AuthURL_RequireStateMissingForDifferentState(t *testin
 	}
 	oauthEndpoint = oauth2EndpointForTest("http://example.com")
 
-	if err := stateStore.save("default", []string{"s1"}, false, "state123", "http://127.0.0.1:55555/oauth2/callback", testCodeVerifier); err != nil {
+	if err := stateStore.save("default", []string{"s1"}, false, false, "state123", "http://127.0.0.1:55555/oauth2/callback", testCodeVerifier); err != nil {
 		t.Fatalf("save manual state: %v", err)
 	}
 

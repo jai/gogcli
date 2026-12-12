@@ -48,16 +48,17 @@ type DocsInsertDateChipCmd struct {
 const docsDateChipFormatFull = "full"
 
 type docsInsertLocationFlags struct {
-	docID      string
-	index      *int64
-	at         string
-	atProvided bool
-	occurrence *int
-	matchCase  bool
-	replaceAt  bool
-	atEnd      bool
-	tab        string
-	batch      string
+	docID            string
+	index            *int64
+	at               string
+	atProvided       bool
+	occurrence       *int
+	matchCase        bool
+	replaceAt        bool
+	atEnd            bool
+	tab              string
+	batch            string
+	dropdownSnapshot *docs.Document
 }
 
 func (c *DocsInsertPersonCmd) Run(ctx context.Context, kctx *kong.Context, flags *RootFlags) error {
@@ -198,14 +199,21 @@ func runDocsSingleInsert(ctx context.Context, flags *RootFlags, action string, l
 	if err != nil {
 		return err
 	}
-	batchRevision, err := captureDocsBatchRevision(ctx, svc, loc.batch, docID)
+	var batchRevision string
+	var resolvedPlacement docsResolvedPlacement
+	if loc.dropdownSnapshot != nil {
+		batchRevision = loc.dropdownSnapshot.RevisionId
+		resolvedPlacement, err = resolveDocsDropdownPlacement(loc.dropdownSnapshot, loc.tab, placement)
+	} else {
+		batchRevision, err = captureDocsBatchRevision(ctx, svc, loc.batch, docID)
+		if err == nil {
+			resolvedPlacement, err = resolveDocsPlacement(ctx, svc, docID, loc.tab, placement)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	resolvedPlacement, err := resolveDocsPlacement(ctx, svc, docID, loc.tab, placement)
-	if err != nil {
-		return err
-	}
+
 	insertIndex := resolvedPlacement.Index
 	tabID := resolvedPlacement.TabID
 	setDocsInsertRequestLocation(req, insertIndex, tabID)
@@ -224,13 +232,13 @@ func runDocsSingleInsert(ctx context.Context, flags *RootFlags, action string, l
 		Requests:     reqs,
 		WriteControl: docsRequiredRevisionWriteControl(resolvedPlacement.RequiredRevisionID),
 	}
-	if queued, queueErr := queueDocsBatchRequests(ctx, flags, loc.batch, docID, action, batchRevision, reqs, false); queued || queueErr != nil {
+	if queued, queueErr := queueDocsBatchRequests(ctx, flags, loc.batch, docID, action, batchRevision, reqs, loc.dropdownSnapshot != nil && resolvedPlacement.Anchored); queued || queueErr != nil {
 		return queueErr
 	}
 	resp, err := svc.Documents.BatchUpdate(docID, batchReq).Context(ctx).Do()
 	if err != nil {
 		if isDocsNotFound(err) {
-			return fmt.Errorf("doc not found or not a Google Doc (id=%s)", docID)
+			return docsNotFoundError(docID, err)
 		}
 		return err
 	}
@@ -315,6 +323,8 @@ func setDocsInsertRequestLocation(req *docs.Request, index int64, tabID string) 
 		req.InsertRichLink.Location = location
 	case req.InsertDate != nil:
 		req.InsertDate.Location = location
+	case req.InsertDropdown != nil:
+		req.InsertDropdown.Location = location
 	case req.InsertInlineImage != nil:
 		req.InsertInlineImage.Location = location
 	}

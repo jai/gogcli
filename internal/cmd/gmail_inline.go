@@ -56,12 +56,23 @@ func preserveReferencedInlineResources(ctx context.Context, svc *gmail.Service, 
 }
 
 func preserveForwardMessageParts(ctx context.Context, svc *gmail.Service, messageID string, payload *gmail.MessagePart, htmlBody string, includeAttachments bool) ([]mailmime.Attachment, error) {
-	inline, err := preserveReferencedInlineResources(ctx, svc, messageID, payload, htmlBody)
+	quotedHTML := quoteHTMLContent(htmlBody)
+	inline, err := preserveReferencedInlineResources(ctx, svc, messageID, payload, quotedHTML)
 	if err != nil {
 		return nil, err
 	}
 	if !includeAttachments {
 		return inline, nil
+	}
+
+	// Only omit resources whose references quote cleanup actually removed.
+	// Standalone named files and explicit attachments retain forward semantics.
+	removedIDs := make(map[string]bool)
+	for _, id := range referencedContentIDsWithScripting(htmlBody, false) {
+		removedIDs[canonicalContentID(id)] = true
+	}
+	for _, id := range referencedContentIDs(quotedHTML) {
+		delete(removedIDs, canonicalContentID(id))
 	}
 
 	inlineIDs := make(map[string]struct{}, len(inline))
@@ -79,7 +90,9 @@ func preserveForwardMessageParts(ctx context.Context, svc *gmail.Service, messag
 		if _, ok := inlineIDs[contentID]; ok && contentID != "" {
 			return nil
 		}
-		if isOrdinaryAttachmentPart(part) {
+		disposition, _, _ := mime.ParseMediaType(headerValue(part, "Content-Disposition"))
+		removedResource := contentID != "" && removedIDs[contentID] && !strings.EqualFold(disposition, "attachment")
+		if !removedResource && isOrdinaryAttachmentPart(part) {
 			attachment, loadErr := mailAttachmentFromMessagePart(ctx, svc, messageID, part)
 			if loadErr != nil {
 				return fmt.Errorf("load attachment %q: %w", part.Filename, loadErr)
@@ -101,7 +114,11 @@ func preserveForwardMessageParts(ctx context.Context, svc *gmail.Service, messag
 }
 
 func referencedContentIDs(htmlBody string) []string {
-	doc, err := nethtml.Parse(strings.NewReader(htmlBody))
+	return referencedContentIDsWithScripting(htmlBody, true)
+}
+
+func referencedContentIDsWithScripting(htmlBody string, scripting bool) []string {
+	doc, err := nethtml.ParseWithOptions(strings.NewReader(htmlBody), nethtml.ParseOptionEnableScripting(scripting))
 	if err != nil {
 		return nil
 	}

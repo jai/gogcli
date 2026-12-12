@@ -202,11 +202,15 @@ func parseKeyringOpenTimeout(raw, goos string) time.Duration {
 }
 
 func shouldForceFileBackend(goos string, backendInfo KeyringBackendInfo, dbusAddr string) bool {
-	return goos == goosLinux && backendInfo.Value == keyringBackendAuto && dbusAddr == ""
+	return goos == goosLinux && backendInfo.Value == keyringBackendAuto && !hasEnabledDBusAddress(dbusAddr)
 }
 
 func shouldUseKeyringTimeout(goos string, backendInfo KeyringBackendInfo, dbusAddr string) bool {
-	return goos == goosLinux && backendInfo.Value == keyringBackendAuto && dbusAddr != ""
+	return goos == goosLinux && backendInfo.Value == keyringBackendAuto && hasEnabledDBusAddress(dbusAddr)
+}
+
+func hasEnabledDBusAddress(address string) bool {
+	return address != "" && address != "disabled:"
 }
 
 func shouldUseKeyringOperationTimeout(goos string, backendInfo KeyringBackendInfo, dbusAddr string) bool {
@@ -214,7 +218,7 @@ func shouldUseKeyringOperationTimeout(goos string, backendInfo KeyringBackendInf
 		return backendInfo.Value == keyringBackendAuto || backendInfo.Value == keyringBackendKeychain
 	}
 
-	return goos == goosLinux && backendInfo.Value == keyringBackendAuto && dbusAddr != ""
+	return goos == goosLinux && backendInfo.Value == keyringBackendAuto && hasEnabledDBusAddress(dbusAddr)
 }
 
 func keyringTimeoutHint(goos string) string {
@@ -229,11 +233,8 @@ func keyringTimeoutHint(goos string) string {
 }
 
 func isFileKeyring(ring keyring.Keyring) bool {
-	if ring == nil {
-		return false
-	}
-
-	return reflect.TypeOf(ring).String() == "*keyring.fileKeyring"
+	typ := reflect.TypeOf(ring)
+	return typ != nil && typ.Kind() == reflect.Pointer && typ.Elem().PkgPath() == "github.com/99designs/keyring" && typ.Elem().Name() == "fileKeyring"
 }
 
 func openKeyringWithOptions(options OpenOptions) (keyring.Keyring, error) {
@@ -275,7 +276,6 @@ func openKeyringWithOptions(options OpenOptions) (keyring.Keyring, error) {
 		FileDir:                  keyringDir,
 		FilePasswordFunc:         fileKeyringPasswordFuncFrom(options.Password, options.PasswordSet, options.IsTTY),
 	}
-	keychainTrustApplication := cfg.KeychainTrustApplication
 
 	openTimeout := options.OpenTimeout
 	if openTimeout <= 0 {
@@ -301,7 +301,7 @@ func openKeyringWithOptions(options OpenOptions) (keyring.Keyring, error) {
 			return nil, timeoutErr
 		}
 
-		return prepareKeyring(timeoutRing, backendInfo, wrapFileKeys, keychainTrustApplication, options), nil
+		return prepareKeyring(timeoutRing, backendInfo, wrapFileKeys, cfg, options), nil
 	}
 
 	ring, err := open(cfg)
@@ -309,21 +309,33 @@ func openKeyringWithOptions(options OpenOptions) (keyring.Keyring, error) {
 		return nil, fmt.Errorf("open keyring: %w", err)
 	}
 
-	return prepareKeyring(ring, backendInfo, wrapFileKeys, keychainTrustApplication, options), nil
+	return prepareKeyring(ring, backendInfo, wrapFileKeys, cfg, options), nil
 }
 
 func prepareKeyring(
 	ring keyring.Keyring,
 	backendInfo KeyringBackendInfo,
 	wrapFileKeys bool,
-	keychainTrustApplication bool,
+	cfg keyring.Config,
 	options OpenOptions,
 ) keyring.Keyring {
-	if wrapFileKeys || isFileKeyring(ring) {
-		ring = newFileSafeKeyring(ring)
+	raw := ring
+	fileBacked := isFileKeyring(ring)
+
+	if wrapFileKeys || fileBacked {
+		dir := ""
+		if fileBacked {
+			dir = cfg.FileDir
+		}
+
+		ring = newFileSafeKeyringIn(ring, dir)
 	}
 
-	if shouldUseKeyringOperationTimeout(options.GOOS, backendInfo, options.DBusAddress) {
+	// Not for a real file backend: the timeout runs the operation in a goroutine
+	// that cannot be stopped, so a timed-out write continues after its caller has
+	// returned — and after the lock it held is released, allowing concurrent
+	// operations on the same entry.
+	if !fileBacked && shouldUseKeyringOperationTimeout(options.GOOS, backendInfo, options.DBusAddress) {
 		timeout := options.OpenTimeout
 		if timeout <= 0 {
 			timeout = defaultKeyringOpenTimeout(options.GOOS)
@@ -331,8 +343,12 @@ func prepareKeyring(
 		ring = newTimeoutKeyring(ring, timeout, keyringTimeoutHint(options.GOOS))
 	}
 
-	if options.GOOS == goosDarwin && keychainTrustApplication {
-		ring = newKeychainOwnerRemoveFallback(ring, serviceNameFor(options), nativeKeychainOwnerRemove)
+	if options.GOOS == goosDarwin && cfg.KeychainTrustApplication {
+		ring = newKeychainOwnerRemoveFallback(ring, cfg.ServiceName, nativeKeychainOwnerRemove)
+	}
+
+	if options.GOOS == goosDarwin {
+		ring = withNativeKeychainCreate(ring, raw, cfg.ServiceName, cfg.KeychainTrustApplication)
 	}
 
 	return ring
@@ -377,7 +393,16 @@ func Open(options OpenOptions) (Repository, error) {
 		return nil, err
 	}
 
-	lock, _, err := keyringLockForRingInDir(ring, options.Layout.KeyringDir(), options.LockTimeout)
+	var dir string
+	if file, ok := ring.(*fileSafeKeyring); ok {
+		dir = file.dir
+	}
+
+	if dir == "" {
+		dir = options.Layout.KeyringDir()
+	}
+
+	lock, _, err := keyringLockForRingInDir(ring, dir, options.LockTimeout)
 	if err != nil {
 		return nil, err
 	}

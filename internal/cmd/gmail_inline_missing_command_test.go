@@ -168,7 +168,7 @@ func TestMissingInlineDraftHTMLOnlyGetsPlainPlaceholder(t *testing.T) {
 }
 
 func TestMissingInlineDraftRejectsOtherFailures(t *testing.T) {
-	for _, failure := range []string{"raw request", "raw absent", "malformed raw", "attachment request", "duplicate IDs", "missing body", "bad base64", "CSS"} {
+	for _, failure := range []string{"raw request", "raw absent", "malformed raw", "attachment request", "duplicate IDs", "missing body", "bad base64", "retained inline CSS"} {
 		t.Run(failure, func(t *testing.T) {
 			fixture := newInlineDraftFixture(missingInlineTestHTML)
 			payload := fixture.source["payload"].(map[string]any)
@@ -188,8 +188,8 @@ func TestMissingInlineDraftRejectsOtherFailures(t *testing.T) {
 				parts[1]["body"] = nil
 			case "bad base64":
 				parts[0]["parts"].([]map[string]any)[1]["body"] = map[string]any{"data": "not base64!", "size": 10}
-			case "CSS":
-				fixture = newInlineDraftFixture(`<style>p { background:url(cid:missing@example.com); }</style>`)
+			case "retained inline CSS":
+				fixture = newInlineDraftFixture(`<p style="background:url(cid:missing@example.com)">Original</p>`)
 			}
 			result, draft, calls := executeInlineDraftFixture(t, fixture, "gmail", "drafts", "reply", "msg-1", "--body", "Thanks", "--missing-inline-images", "placeholder")
 			if result.err == nil || draft != nil || calls.posts != 0 {
@@ -219,5 +219,13 @@ func TestMissingInlineDraftPolicyIsOfflineAndDraftOnly(t *testing.T) {
 		if ExitCode(result.err) != 2 || !strings.Contains(result.stderr, "cannot be combined with --no-quote") {
 			t.Fatalf("no-quote policy accepted: %v; stderr=%q", result.err, result.stderr)
 		}
+	}
+}
+
+func TestForkMissingInlineDraftIgnoresDiscardedStyles(t *testing.T) {
+	fixture := newInlineDraftFixture(`<style>p { background:url(cid:missing@example.com); }</style><p>Original</p>`)
+	result, draft, calls := executeInlineDraftFixture(t, fixture, "gmail", "drafts", "reply", "msg-1", "--body", "Thanks", "--missing-inline-images", "placeholder")
+	if result.err != nil || draft == nil || calls.posts != 1 || calls.raw != 0 || calls.attachments != 0 || strings.Contains(result.stdout, `"degraded"`) {
+		t.Fatalf("discarded style fetched/degraded: error=%v, calls=%+v", result.err, calls)
 	}
 }

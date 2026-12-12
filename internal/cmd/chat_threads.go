@@ -91,11 +91,13 @@ func (c *ChatThreadsListCmd) Run(ctx context.Context, flags *RootFlags) error {
 				"thread":     item.thread,
 				"message":    item.message.Name,
 				"sender":     chatMessageSender(item.message),
+				"senderName": chatMessageSenderName(item.message),
+				"senderType": chatMessageSenderType(item.message),
 				"text":       chatMessageText(item.message),
 				"createTime": item.message.CreateTime,
 			})
 		}
-		if err := outfmt.WriteJSON(ctx, stdoutWriter(ctx), map[string]any{
+		if err := outfmt.WriteJSON(outfmt.WithUntrustedCompactChatContent(ctx), stdoutWriter(ctx), map[string]any{
 			"threads":       items,
 			"nextPageToken": nextPageToken,
 		}); err != nil {

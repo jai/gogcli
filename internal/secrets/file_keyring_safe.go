@@ -5,22 +5,38 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/99designs/keyring"
+	"github.com/mtibben/percent"
 )
 
-const fileKeyPrefix = "_gogcli_key_v1_"
+const (
+	fileKeyPrefix = "_gogcli_key_v1_"
+	// keyringVerifierKey names bookkeeping written by the abandoned in-place
+	// rekey. Output-only rekey never writes or consults a verifier, but a live
+	// keyring may still carry one from an older release, so reads skip it.
+	keyringVerifierKey = ".gogcli-password-verifier"
+)
 
 var isInvalidFileKeyError = defaultIsInvalidFileKeyError
 
 type fileSafeKeyring struct {
 	inner keyring.Keyring
+	// dir is where the file backend stores entries, when the caller knows it.
+	// It lets Keys omit directories from the upstream file listing.
+	dir string
 }
 
 func newFileSafeKeyring(inner keyring.Keyring) keyring.Keyring {
 	return &fileSafeKeyring{inner: inner}
+}
+
+func newFileSafeKeyringIn(inner keyring.Keyring, dir string) keyring.Keyring {
+	return &fileSafeKeyring{inner: inner, dir: dir}
 }
 
 func fileKeyringBackendOnly(backends []keyring.BackendType) bool {
@@ -112,6 +128,33 @@ func (k *fileSafeKeyring) Set(item keyring.Item) error {
 	return nil
 }
 
+// createSecretLocked requires the shared write lock for the actual backend
+// directory. The pinned file backend uses percent encoding for its filenames.
+func (k *fileSafeKeyring) createSecretLocked(key string, value []byte) error {
+	for _, backendKey := range []string{fileSafeKey(key), key} {
+		entry := filepath.Join(k.dir, percent.Encode(backendKey, "/"))
+
+		info, err := os.Lstat(entry)
+		if errors.Is(err, fs.ErrNotExist) || (backendKey == key && isInvalidFileKeyError(err)) {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("inspect file keyring item: %w", err)
+		}
+
+		if info.Mode().IsRegular() {
+			if _, readErr := k.inner.Get(backendKey); readErr != nil {
+				return fmt.Errorf("read existing file keyring item: %w", readErr)
+			}
+		}
+		// Symlinks and other nonregular entries also occupy the filename.
+		return ErrSecretAlreadyExists
+	}
+
+	return verifiedSet(k, key, value, "secret")
+}
+
 func (k *fileSafeKeyring) Remove(key string) error {
 	encodedErr := k.inner.Remove(fileSafeKey(key))
 	legacyErr := k.inner.Remove(key)
@@ -142,6 +185,20 @@ func (k *fileSafeKeyring) Keys() ([]string, error) {
 	seen := make(map[string]struct{}, len(keys))
 	for _, key := range keys {
 		decoded := decodeFileSafeKey(key)
+		if isInternalKeyringKey(decoded) {
+			// Bookkeeping the keyring owns, not one of the user's credentials.
+			continue
+		}
+
+		// The library lists every directory entry, so a subdirectory is reported
+		// here as though it were a stored item. Rekey would then call it an
+		// undecryptable credential and suggest skipping it.
+		if k.dir != "" {
+			if info, statErr := os.Lstat(filepath.Join(k.dir, key)); statErr == nil && info.IsDir() {
+				continue
+			}
+		}
+
 		if _, ok := seen[decoded]; ok {
 			continue
 		}

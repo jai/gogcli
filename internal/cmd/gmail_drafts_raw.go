@@ -53,6 +53,7 @@ func (c *GmailDraftsCreateCmd) rawModeConflict() string {
 		ReplyToMessageID: c.ReplyToMessageID, ReplyAll: c.ReplyAll, ReplyTo: c.ReplyTo,
 		Attach: c.Attach, From: c.From, Quote: c.Quote,
 		composeSignatureOptions: c.composeSignatureOptions,
+		composeTextHTMLOptions:  c.composeTextHTMLOptions,
 	}
 	return compose.rawModeConflict()
 }
@@ -73,6 +74,7 @@ func (c *GmailDraftsUpdateCmd) rawModeConflict() string {
 		ReplyToMessageID: c.ReplyToMessageID, ReplyAll: c.ReplyAll, ReplyTo: c.ReplyTo,
 		Attach: c.Attach, From: c.From, Quote: c.Quote, AutoFromAddressedAlias: c.AutoFromAddressedAlias,
 		composeSignatureOptions: c.composeSignatureOptions,
+		composeTextHTMLOptions:  c.composeTextHTMLOptions,
 	}
 	return compose.rawModeConflict()
 }
@@ -121,7 +123,7 @@ func runRawGmailDraft(ctx context.Context, flags *RootFlags, source, threadID, d
 	}}
 	var draft *gmail.Draft
 	if draftID == "" {
-		draft, err = svc.Users.Drafts.Create("me", input).Context(ctx).Do()
+		draft, err = svc.Users.Drafts.Create("me", input).Context(googleapi.WithoutServerErrorRetries(ctx)).Do()
 	} else {
 		// Raw update is a complete replacement. Do not fetch or merge the old
 		// draft's recipients, attachments, thread, or reply headers.

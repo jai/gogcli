@@ -63,6 +63,13 @@ system. Chat message and thread listings also wrap flattened sender display
 names. Raw Chat JSON responses, including those from `gog api call`, wrap
 `formattedText` too. Without the flag, ordinary JSON strings remain unchanged.
 
+Full Chat list/search output (`--full --json`) and message get/update output
+wrap nested rich content, including card subtitles, labels, alt text, filenames,
+and button text. Structurally validated resource names and HTTP(S) URLs remain
+usable; dotted selections retain these rules. Compact defaults are unchanged.
+Full Chat JSON is SDK-typed rather than raw/lossless, and image/attachment bytes
+are never fetched. See [Chat rich messages](chat-rich-messages.md).
+
 Use `--readonly` (or `GOG_READONLY=1`) as a runtime backstop. It permits GET,
 HEAD, OPTIONS, and the small allowlist of Google APIs whose query operations use
 POST, while rejecting mutating API requests before network dispatch. This guard
@@ -164,14 +171,35 @@ least-privilege read against the intended service.
 
 ## Exit codes
 
-Google API rate-limit retries honor `Retry-After` delays up to 60 seconds per
-retry, including numeric seconds and HTTP dates. Cancelling the command also
-cancels a pending retry wait. Upload bodies are closed even when a request is
+Google API rate-limit retries cover HTTP 429 and HTTP 403 responses whose
+reason is `rateLimitExceeded` or `userRateLimitExceeded`. Concurrent requests
+using the same HTTP transport share one pause. Without `Retry-After`, the pause
+doubles from 1 second to at most 8 seconds, with jitter, and responses from
+requests already in flight when it started do not lengthen it. A pause holds new
+attempts and retries, then spreads their release over as much as 250
+milliseconds. gog honors `Retry-After` in seconds or as an HTTP date, up to 60
+seconds per wait. A request returns the rate-limit error
+if it reaches 12 rate-limit responses or runs out of its 120-second retry
+budget, measured from its first rate-limit response. This budget caps retry waits; it does not impose a new deadline on in-flight API calls or authorization flows. Cancelling the command
+cancels a pending wait. Upload bodies are closed even when a request is
 rejected by the circuit breaker or cannot be buffered for retry, so those
 failures release the associated file or stream resources.
 
 Command cancellation also stops in-flight YouTube requests, Chat unread-message
 lookups and sends, and People profile and relation reads.
+
+Gmail sends, imports, and draft creation do not retry the whole request after a
+server error (5xx), including when called through `api call`. Gmail may have
+applied the write before returning the error. Check Sent or Drafts before
+retrying a send or draft creation. For imports and inserts, search the destination
+mailbox by the original Message-ID when available before retrying. Rate-limit and
+authentication retries still apply. Large imports also fail closed if upload
+session setup returns a 5xx; existing resumable sessions retain chunk recovery.
+
+Exit `8` and JSON class `retryable` describe a transient failure, not proof that
+a write was rejected. Do not replay a Gmail send, import, insert, or draft
+creation solely because it returns that classification; reconcile the mailbox
+as described above first.
 
 If `sheets append` reports missing update metadata, it returns an error without
 success output or another append attempt. Inspect the spreadsheet before

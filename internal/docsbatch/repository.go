@@ -37,9 +37,10 @@ var (
 )
 
 type RequestEntry struct {
-	AppendedAt time.Time       `json:"appended_at"`
-	Command    string          `json:"command"`
-	Request    json.RawMessage `json:"request"`
+	DropdownSnapshotRevisionID string          `json:"dropdown_snapshot_revision_id,omitempty"`
+	AppendedAt                 time.Time       `json:"appended_at"`
+	Command                    string          `json:"command"`
+	Request                    json.RawMessage `json:"request"`
 }
 
 type State struct {
@@ -86,12 +87,13 @@ type Identity struct {
 }
 
 type AppendOptions struct {
-	BatchID      string
-	Command      string
-	Identity     Identity
-	RevisionID   string
-	Requests     []json.RawMessage
-	RequireEmpty bool
+	DropdownSnapshotRevisionID string
+	BatchID                    string
+	Command                    string
+	Identity                   Identity
+	RevisionID                 string
+	Requests                   []json.RawMessage
+	RequireEmpty               bool
 }
 
 type Options struct {
@@ -250,6 +252,10 @@ func (t *Transaction) Append(options AppendOptions) (int, error) {
 		return 0, ErrEmptyRevision
 	}
 
+	if options.DropdownSnapshotRevisionID != "" && options.DropdownSnapshotRevisionID != options.RevisionID {
+		return 0, ErrRevisionChanged
+	}
+
 	if state.RequiredRevisionID != "" && state.RequiredRevisionID != options.RevisionID {
 		return 0, fmt.Errorf(
 			"document revision changed since the first request was queued (batch=%s current=%s): %w",
@@ -264,9 +270,10 @@ func (t *Transaction) Append(options AppendOptions) (int, error) {
 	now := t.repository.now().UTC()
 	for _, request := range options.Requests {
 		state.Requests = append(state.Requests, RequestEntry{
-			AppendedAt: now,
-			Command:    options.Command,
-			Request:    append(json.RawMessage(nil), request...),
+			AppendedAt:                 now,
+			Command:                    options.Command,
+			DropdownSnapshotRevisionID: options.DropdownSnapshotRevisionID,
+			Request:                    append(json.RawMessage(nil), request...),
 		})
 	}
 	state.RequiredRevisionID = options.RevisionID
