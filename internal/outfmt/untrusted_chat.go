@@ -22,6 +22,42 @@ func WithUntrustedChatContent(ctx context.Context) context.Context {
 	return WithUntrustedWrapper(ctx, opts)
 }
 
+// WithUntrustedCompactChatContent preserves compact Chat's content and metadata
+// classification when projection flattens nested fields into dotted keys.
+func WithUntrustedCompactChatContent(ctx context.Context) context.Context {
+	opts, ok := UntrustedWrapperFromContext(ctx)
+	if !ok {
+		return ctx
+	}
+	opts.compactChatContent = true
+
+	return WithUntrustedWrapper(ctx, opts)
+}
+
+func shouldWrapCompactChatString(path []string, key, value string) bool {
+	parts := make([]string, 0, len(path))
+	for _, segment := range path {
+		if !strings.Contains(segment, ".") {
+			parts = append(parts, segment)
+			continue
+		}
+
+		// Generic traversal omits array indexes. A selected key retains them.
+		for _, part := range strings.Split(segment, ".") {
+			part = strings.TrimSpace(part)
+			if _, err := strconv.Atoi(part); err != nil {
+				parts = append(parts, part)
+			}
+		}
+	}
+
+	if len(parts) > 0 {
+		key = parts[len(parts)-1]
+	}
+
+	return shouldWrapUntrustedString(parts, key, value)
+}
+
 var (
 	chatMessageResource    = regexp.MustCompile(`^spaces/[A-Za-z0-9_-]+/messages/[A-Za-z0-9_.-]+$`)
 	chatSpaceResource      = regexp.MustCompile(`^spaces/[A-Za-z0-9_-]+$`)

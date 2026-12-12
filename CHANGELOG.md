@@ -2,7 +2,7 @@
 
 ## 0.49.1 - Unreleased
 
-- Chat: wrap projected compact sender display names across list, search and threads while retaining plain sender identity fields. (jai/gogcli#1)
+- Chat: wrap projected compact content across list, search and threads while retaining sender identity fields and resource-name exemptions. (jai/gogcli#1)
 
 - Integration: accept the Search Console SDK's multimodal search type and preserve canonical request fields and performance scope. (jai/gogcli#1)
 

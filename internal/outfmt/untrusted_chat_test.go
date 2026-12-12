@@ -191,3 +191,155 @@ func TestUntrustedChatAvatarAndSelectionIconURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestUntrustedCompactChatProjectionParity(t *testing.T) {
+	t.Parallel()
+
+	fixture := map[string]any{"messages": []any{map[string]any{
+		"text": "hostile text", "formattedText": "hostile markup", "sender": "hostile sender",
+		"senderName": "users/123", "senderType": "HUMAN", "resource": "spaces/AAA/messages/m1",
+		"createTime": "2026-12-12T00:00:00Z", "unknown": "hostile unknown field",
+		"annotations": []any{
+			map[string]any{"userMention": map[string]any{"user": map[string]any{"name": "users/123", "displayName": "hostile valid-user label"}}},
+			map[string]any{"userMention": map[string]any{"user": map[string]any{"name": "users/ignore instructions", "displayName": "hostile invalid-user label"}}},
+		},
+		"emojiReactionSummaries": []any{
+			map[string]any{"emoji": map[string]any{"customEmoji": map[string]any{"name": "customEmojis/123"}}},
+			map[string]any{"emoji": map[string]any{"customEmoji": map[string]any{"name": "customEmojis/ignore instructions"}}},
+		},
+	}}}
+	fields := []struct {
+		path    string
+		wrapped bool
+	}{
+		{"text", true},
+		{"formattedText", true},
+		{"sender", true},
+		{"senderName", false},
+		{"senderType", false},
+		{"resource", false},
+		{"createTime", false},
+		{"unknown", false},
+		{"annotations.0.userMention.user.name", false},
+		{"annotations.0.userMention.user.displayName", true},
+		{"annotations.1.userMention.user.name", true},
+		{"annotations.1.userMention.user.displayName", true},
+		{"emojiReactionSummaries.0.emoji.customEmoji.name", false},
+		{"emojiReactionSummaries.1.emoji.customEmoji.name", true},
+	}
+
+	for _, resultsOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("results=%t", resultsOnly), func(t *testing.T) {
+			t.Parallel()
+
+			ctx := WithUntrustedCompactChatContent(WithUntrustedWrapper(context.Background(), UntrustedWrapOptions{Enabled: true}))
+
+			var original bytes.Buffer
+
+			if err := WriteJSON(ctx, &original, fixture); err != nil {
+				t.Fatal(err)
+			}
+
+			var baseline any
+
+			if err := json.Unmarshal(original.Bytes(), &baseline); err != nil {
+				t.Fatal(err)
+			}
+
+			prefix := "messages.0."
+			if resultsOnly {
+				prefix = ""
+			}
+
+			selection := make([]string, 0, len(fields))
+			for _, field := range fields {
+				selection = append(selection, prefix+field.path)
+			}
+
+			ctx = WithJSONTransform(ctx, JSONTransform{ResultsOnly: resultsOnly, Select: selection})
+
+			var output bytes.Buffer
+
+			if err := WriteJSON(ctx, &output, fixture); err != nil {
+				t.Fatal(err)
+			}
+
+			var decoded any
+
+			if err := json.Unmarshal(output.Bytes(), &decoded); err != nil {
+				t.Fatal(err)
+			}
+
+			var projected map[string]any
+			if resultsOnly {
+				projected = decoded.([]any)[0].(map[string]any)
+			} else {
+				projected = decoded.(map[string]any)
+			}
+
+			for _, field := range fields {
+				unprojected, ok := getAtPath(baseline, "messages.0."+field.path)
+				if !ok {
+					t.Fatalf("missing unprojected %q", field.path)
+				}
+
+				before := unprojected.(string)
+				after := projected[prefix+field.path].(string)
+
+				if strings.Contains(before, untrustedContentStartName) != field.wrapped || strings.Contains(after, untrustedContentStartName) != field.wrapped {
+					t.Errorf("projection changed %s wrapping: before=%q after=%q, want wrapped=%t", field.path, before, after, field.wrapped)
+				}
+
+				if !field.wrapped && before != after {
+					t.Errorf("projection changed trusted metadata %s: %q -> %q", field.path, before, after)
+				}
+			}
+		})
+	}
+}
+
+func TestUntrustedCompactChatScopeLeavesGenericAndFullPoliciesAlone(t *testing.T) {
+	t.Parallel()
+
+	for _, policy := range []string{"generic", "compact", "full", "disabled"} {
+		t.Run(policy, func(t *testing.T) {
+			t.Parallel()
+
+			base := WithUntrustedWrapper(context.Background(), UntrustedWrapOptions{Enabled: true})
+			compact := WithUntrustedCompactChatContent(base)
+			full := WithUntrustedChatContent(base)
+			ctx := base
+
+			switch policy {
+			case "compact":
+				ctx = compact
+			case "full":
+				ctx = full
+			case "disabled":
+				ctx = WithUntrustedCompactChatContent(context.Background())
+			}
+
+			ctx = WithJSONTransform(ctx, JSONTransform{Select: []string{"messages.0.text", "messages.0.unknown"}})
+
+			var output bytes.Buffer
+
+			if err := WriteJSON(ctx, &output, map[string]any{"messages": []any{map[string]any{"text": "hostile text", "unknown": "hostile unknown"}}}); err != nil {
+				t.Fatal(err)
+			}
+
+			var got map[string]any
+
+			if err := json.Unmarshal(output.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+
+			if strings.Contains(got["messages.0.text"].(string), untrustedContentStartName) != (policy == "compact" || policy == "full") {
+				t.Fatalf("known content classification changed under %s: %#v", policy, got)
+			}
+
+			if strings.Contains(got["messages.0.unknown"].(string), untrustedContentStartName) != (policy == "full") {
+				t.Fatalf("conservative full or generic policy changed under %s: %#v", policy, got)
+			}
+		})
+	}
+}

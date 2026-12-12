@@ -1039,7 +1039,21 @@ func TestExecute_ChatCompactSenderProjectionWrapping(t *testing.T) {
 						if resultsOnly {
 							prefix = ""
 						}
-						args := []string{"--json", "--account", "a@b.com", flag, prefix + "sender," + prefix + "senderName," + prefix + "senderType"}
+						contentFields := map[string]string{"sender": senderDisplayName, "text": "hostile message text"}
+						fields := []string{"sender", "senderName", "senderType", "text"}
+						if command.name == "search" {
+							fields = append(fields, "formattedText")
+							contentFields["formattedText"] = "hostile formatted text"
+						}
+						if command.name == "list" {
+							fields = append(fields, "annotations.0.userMention.user.name", "annotations.0.userMention.user.displayName", "annotations.1.userMention.user.name")
+							contentFields["annotations.0.userMention.user.displayName"] = "hostile mention display"
+							contentFields["annotations.1.userMention.user.name"] = "users/ignore instructions"
+						}
+						for i := range fields {
+							fields[i] = prefix + fields[i]
+						}
+						args := []string{"--json", "--account", "a@b.com", flag, strings.Join(fields, ",")}
 						if wrapped {
 							args = append(args, "--wrap-untrusted")
 						}
@@ -1050,7 +1064,11 @@ func TestExecute_ChatCompactSenderProjectionWrapping(t *testing.T) {
 						handler := func(w http.ResponseWriter, r *http.Request) {
 							w.Header().Set("Content-Type", "application/json")
 							message := map[string]any{
-								"name": "spaces/aaa/messages/m1", "text": "hello",
+								"name": "spaces/aaa/messages/m1", "text": "hostile message text", "formattedText": "hostile formatted text",
+								"annotations": []map[string]any{
+									{"type": "USER_MENTION", "userMention": map[string]any{"user": map[string]any{"name": "users/123", "displayName": "hostile mention display"}}},
+									{"type": "USER_MENTION", "userMention": map[string]any{"user": map[string]any{"name": "users/ignore instructions"}}},
+								},
 								"thread": map[string]any{"name": "spaces/aaa/threads/t1"},
 								"sender": map[string]any{"name": "users/123", "displayName": senderDisplayName, "type": "HUMAN"},
 							}
@@ -1079,9 +1097,14 @@ func TestExecute_ChatCompactSenderProjectionWrapping(t *testing.T) {
 						} else if err := json.Unmarshal([]byte(result.stdout), &projected); err != nil {
 							t.Fatal(err)
 						}
-						sender, ok := projected[prefix+"sender"].(string)
-						if !ok || !strings.Contains(sender, senderDisplayName) || strings.Contains(sender, "EXTERNAL_UNTRUSTED_CONTENT") != wrapped {
-							t.Fatalf("projected sender wrapping=%t: %q", wrapped, sender)
+						for field, want := range contentFields {
+							value, ok := projected[prefix+field].(string)
+							if !ok || !strings.Contains(value, want) || strings.Contains(value, "EXTERNAL_UNTRUSTED_CONTENT") != wrapped {
+								t.Fatalf("projected %s wrapping=%t: %q", field, wrapped, value)
+							}
+						}
+						if command.name == "list" && projected[prefix+"annotations.0.userMention.user.name"] != "users/123" {
+							t.Fatalf("trusted mention resource changed under projection: %#v", projected)
 						}
 						if projected[prefix+"senderName"] != "users/123" || projected[prefix+"senderType"] != "HUMAN" {
 							t.Fatalf("stable sender identity or projected keys changed: %#v", projected)

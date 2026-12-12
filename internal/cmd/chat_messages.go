@@ -100,7 +100,7 @@ func (c *ChatMessagesSearchCmd) Run(ctx context.Context, flags *RootFlags) error
 	items := compactChatSearchRows(results, c.View == "full")
 
 	if outfmt.IsJSON(ctx) {
-		return writePagedJSONResult(outfmt.WithUntrustedContentKeys(ctx, "sender"), map[string]any{
+		return writePagedJSONResult(outfmt.WithUntrustedCompactChatContent(ctx), map[string]any{
 			"results":       items,
 			"nextPageToken": nextPageToken,
 		}, len(items), c.FailEmpty)
@@ -307,7 +307,7 @@ func (c *ChatMessagesListCmd) Run(ctx context.Context, flags *RootFlags) error {
 				EmojiReactionSummaries: reactions,
 			})
 		}
-		if err := outfmt.WriteJSON(outfmt.WithUntrustedContentKeys(ctx, "sender"), stdoutWriter(ctx), map[string]any{
+		if err := outfmt.WriteJSON(outfmt.WithUntrustedCompactChatContent(ctx), stdoutWriter(ctx), map[string]any{
 			"messages":      items,
 			"nextPageToken": nextPageToken,
 		}); err != nil {
