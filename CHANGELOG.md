@@ -22,10 +22,12 @@
 
 - Chat: add full SDK message output for list/search, get with markup selection, text-only update/edit, and confirmed delete with explicit reply deletion; preserve compact defaults and wrap nested rich content for agents. (jai/gogcli#1) — thanks @jai.
 
+- CI: finish the Pages build/upload job before starting deployment, avoiding intermittent missing-artifact failures in the same-job workflow.
 - Search Console: normalize deprecated `searchType` inputs to `type` without sending both fields, and preserve the API's `scope` in JSON requests. (#1385) Thanks @adameq.
 - Dependencies: refresh Google and MCP clients, networking and telemetry libraries, Go build tooling, and tracking-worker tooling and security overrides; retain the Go 1.26 minimum and worker's 24-hour release cooldown. Build with Go 1.27.5 and test the minimum series with Go 1.26.12.
 - Gmail: stop `send`, `reply`, `forward`, `drafts send`, `drafts create`/`reply`/`forward`, `import`, and `api call` on the matching Gmail methods from replaying the whole request after a Gmail server error (5xx), which could deliver the same email twice or leave a duplicate draft; rate-limit and auth retries, and resumable-upload chunk recovery, are unchanged. (#1383, #1384) Thanks @thomaswillner.
 - Forms: keep commas inside repeated `forms add-question --option` and `--correct` values, so choices like "Yes, no problem" are no longer split into separate options. (#1372) Thanks @giuseppebisemi.
+- Chat: add stable `senderName` and `senderType` identifiers to message and thread JSON, so scripts can distinguish senders independently of display names. (#1373) Thanks @speedxy.
 
 ## 0.49.0 - 2026-12-09
 
