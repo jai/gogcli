@@ -2,6 +2,8 @@
 
 ## 0.49.1 - Unreleased
 
+- Integration: accept the Search Console SDK's multimodal search type and preserve canonical request fields and performance scope. (jai/gogcli#1)
+
 - Integration: keep Gmail newest-search scans bounded and verify mailbox identity for cursors under alternate authentication, preserve service-account Gmail presets on recovery and required batch-delete scopes, and enforce explicit MCP download policy and artifact quotas through cleanup failures, and refuse MCP downloads on Windows until private artifact storage is supported. (jai/gogcli#1)
 
 - Integration: bind dropdown selection and placement to one revision, reject ambiguous tabs and ID-shaped label guesses, keep anchored batches first and atomic, and make Personal OAuth imports create-only with safe exact-path guidance. (jai/gogcli#1)
@@ -19,6 +21,11 @@
 - Auth: serialize rekey output publication, recheck concurrent replacement permission and refuse staged permission loss. (jai/gogcli#1)
 
 - Chat: add full SDK message output for list/search, get with markup selection, text-only update/edit, and confirmed delete with explicit reply deletion; preserve compact defaults and wrap nested rich content for agents. (jai/gogcli#1) — thanks @jai.
+
+- Search Console: normalize deprecated `searchType` inputs to `type` without sending both fields, and preserve the API's `scope` in JSON requests. (#1385) Thanks @adameq.
+- Dependencies: refresh Google and MCP clients, networking and telemetry libraries, Go build tooling, and tracking-worker tooling and security overrides; retain the Go 1.26 minimum and worker's 24-hour release cooldown. Build with Go 1.27.5 and test the minimum series with Go 1.26.12.
+- Gmail: stop `send`, `reply`, `forward`, `drafts send`, `drafts create`/`reply`/`forward`, `import`, and `api call` on the matching Gmail methods from replaying the whole request after a Gmail server error (5xx), which could deliver the same email twice or leave a duplicate draft; rate-limit and auth retries, and resumable-upload chunk recovery, are unchanged. (#1383, #1384) Thanks @thomaswillner.
+- Forms: keep commas inside repeated `forms add-question --option` and `--correct` values, so choices like "Yes, no problem" are no longer split into separate options. (#1372) Thanks @giuseppebisemi.
 
 ## 0.49.0 - 2026-12-09
 

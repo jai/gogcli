@@ -126,7 +126,7 @@ type SearchConsoleQueryCmd struct {
 	From        string   `name:"from" aliases:"start" help:"Start date (YYYY-MM-DD)"`
 	To          string   `name:"to" aliases:"end" help:"End date (YYYY-MM-DD)"`
 	Dimensions  string   `name:"dimensions" help:"Comma-separated dimensions (DATE,QUERY,PAGE,COUNTRY,DEVICE,SEARCH_APPEARANCE,HOUR)" default:"QUERY"`
-	Type        string   `name:"type" help:"Search type (WEB,IMAGE,VIDEO,NEWS,DISCOVER,GOOGLE_NEWS)" default:"WEB"`
+	Type        string   `name:"type" help:"Search type (WEB,WEB_MULTIMODAL,IMAGE,VIDEO,NEWS,DISCOVER,GOOGLE_NEWS)" default:"WEB"`
 	Aggregation string   `name:"aggregation" help:"Aggregation type (AUTO,BY_PROPERTY,BY_PAGE,BY_NEWS_SHOWCASE_PANEL)"`
 	DataState   string   `name:"data-state" help:"Data state (FINAL,ALL,HOURLY_ALL)"`
 	Max         int64    `name:"max" aliases:"limit" help:"Max rows to return (1-25000)" default:"1000"`

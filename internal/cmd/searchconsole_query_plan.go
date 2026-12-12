@@ -175,7 +175,8 @@ func buildSearchConsoleRequestFromSpec(spec string, input io.Reader) (*searchcon
 		return nil, err
 	}
 	req.Type = searchType
-	req.SearchType = searchType
+	// Google rejects the deprecated alias when the canonical field is present.
+	req.SearchType = ""
 
 	if value := strings.TrimSpace(req.AggregationType); value != "" {
 		aggregation, err := normalizeSearchConsoleAggregation(value)
@@ -271,6 +272,8 @@ func normalizeSearchConsoleType(raw string) (string, error) {
 	switch {
 	case strings.EqualFold(value, "web"):
 		return searchConsoleTypeWeb, nil
+	case strings.EqualFold(strings.ReplaceAll(strings.ReplaceAll(value, "_", ""), "-", ""), "webMultimodal"):
+		return "WEB_MULTIMODAL", nil
 	case strings.EqualFold(value, "image"):
 		return "IMAGE", nil
 	case strings.EqualFold(value, "video"):
@@ -285,7 +288,7 @@ func normalizeSearchConsoleType(raw string) (string, error) {
 	case value == "":
 		return "", usage("empty --type")
 	default:
-		return "", usagef("invalid --type %q (expected WEB|IMAGE|VIDEO|NEWS|DISCOVER|GOOGLE_NEWS)", raw)
+		return "", usagef("invalid --type %q (expected WEB|WEB_MULTIMODAL|IMAGE|VIDEO|NEWS|DISCOVER|GOOGLE_NEWS)", raw)
 	}
 }
 
