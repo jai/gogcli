@@ -17,7 +17,7 @@ type DriveDrivesCmd struct {
 	Page      string `name:"page" aliases:"cursor" help:"Page token"`
 	All       bool   `name:"all" aliases:"all-pages,allpages" help:"Fetch all pages"`
 	FailEmpty bool   `name:"fail-empty" aliases:"non-empty,require-results" help:"Exit with code 3 if no results"`
-	Query     string `name:"query" short:"q" help:"Search query for filtering shared drives"`
+	Query     string `name:"query" short:"q" help:"Drive API query syntax (for example: name contains 'Project')"`
 }
 
 func (c *DriveDrivesCmd) Run(ctx context.Context, flags *RootFlags) error {
